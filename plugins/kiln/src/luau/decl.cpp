@@ -22,6 +22,29 @@ std::vector<std::string> to_strvec(const json& j) {
             out.push_back(s.get<std::string>());
     return out;
 }
+
+json cmake_to_json(const CMakeConfigureDecl& c) {
+    json options = json::object();
+    for (auto& [k, v] : c.options)
+        options[k] = v;
+    return {{"source", c.source}, {"options", options}, {"outputs", strvec(c.outputs)},
+            {"entries", strvec(c.entries)}, {"inputs", strvec(c.inputs)}};
+}
+
+void cmake_from_json(const json& v, std::optional<CMakeConfigureDecl>& out) {
+    if (!v.contains("cmake_configure"))
+        return;
+    const json& j = v["cmake_configure"];
+    CMakeConfigureDecl c;
+    c.source = j.value("source", "");
+    const json& options = j.value("options", json::object());
+    for (auto it = options.begin(); it != options.end(); ++it)
+        c.options[it.key()] = it.value().get<std::string>();
+    c.outputs = to_strvec(j.value("outputs", json::array()));
+    c.entries = to_strvec(j.value("entries", json::array()));
+    c.inputs = to_strvec(j.value("inputs", json::array()));
+    out = std::move(c);
+}
 json strmap(const std::map<std::string, std::string>& m) {
     json j = json::object();
     for (auto& [k, v] : m)
@@ -146,6 +169,8 @@ std::string decl_set_to_json(const DeclSet& decls) {
                 embeds.push_back({{"name", e.name}, {"files", strvec(e.files)}, {"entries", strvec(e.entries)}});
             mods.back()["embeds"] = embeds;
         }
+        if (m.cmake_configure)
+            mods.back()["cmake_configure"] = cmake_to_json(*m.cmake_configure);
     }
     j["modules"] = mods;
     auto cooks = json::array();
@@ -193,6 +218,8 @@ std::string decl_set_to_json(const DeclSet& decls) {
                          {"fbs_tool", c.fbs_tool},
                          {"file", c.file},
                          {"line", c.line}});
+        if (c.cmake_configure)
+            clibs.back()["cmake_configure"] = cmake_to_json(*c.cmake_configure);
     }
     j["c_libraries"] = clibs;
     if (decls.target) {
@@ -339,6 +366,7 @@ bool decl_set_from_json(const std::string& s, DeclSet& out) {
                 e.entries = to_strvec(ev.value("entries", json::array()));
                 m.embeds.push_back(std::move(e));
             }
+            cmake_from_json(v, m.cmake_configure);
             m.file = v.value("file", "");
             m.line = v.value("line", 0);
             out.modules.push_back(std::move(m));
@@ -383,6 +411,7 @@ bool decl_set_from_json(const std::string& s, DeclSet& out) {
             c.proto_tool = v.value("proto_tool", "");
             c.fbs_sources = to_strvec(v.value("fbs_sources", json::array()));
             c.fbs_tool = v.value("fbs_tool", "");
+            cmake_from_json(v, c.cmake_configure);
             c.file = v.value("file", "");
             c.line = v.value("line", 0);
             out.c_libraries.push_back(std::move(c));

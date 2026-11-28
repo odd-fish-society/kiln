@@ -1017,3 +1017,23 @@ Extensions are applied when a target is lowered, not when the extended plugin is
 expanded. An expansion is cached per plugin and keyed on that plugin's files; folding
 another plugin's extensions into it would make every extension an input of the plugin
 it extends.
+
+## Configuring with CMake
+
+From 0.5.0 a library can run a CMake configure and use the headers it writes (spec §7.5).
+Some libraries generate a header from their configure and document no other way to get
+it, and writing one by hand means keeping it in step with every upstream release. Running
+the library's own configure keeps one description of the library, the upstream one, and
+a pin bump reruns it.
+
+The rule takes only the files it names, never the build CMake would describe. Building a
+CMake project's libraries is a larger job (reading its targets, building them, offline
+`FetchContent`), left for a rule of its own.
+
+CMake runs with downloads and package registries off and its home in the build folder,
+because a configure that fetched or wrote elsewhere would break the rule that a build
+touches nothing outside its workspace. It gets the workspace's compilers, so its probes
+describe the compilers that build the library. Its inputs come from CMake's file API
+rather than a hashed copy of the whole source folder, so an edit that can't change the
+configure reruns nothing, and an output holding the checkout's path is refused because
+it would make every object built from it differ between machines.

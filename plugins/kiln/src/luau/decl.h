@@ -35,6 +35,17 @@ struct EmbedDecl {
     std::vector<std::string> entries; // each file's name in the table, parallel to files
 };
 
+// `cmake_configure = { source, options, outputs, base, inputs }` on a module or
+// c_library: a CMake configure of `source` whose named outputs (files of the
+// build folder) join the declaring library's private include path.
+struct CMakeConfigureDecl {
+    std::string source;                         // workspace-relative folder with CMakeLists.txt
+    std::map<std::string, std::string> options; // -D<key>=<value>
+    std::vector<std::string> outputs;           // build-folder-relative files
+    std::vector<std::string> entries;           // each output's path under the include folder
+    std::vector<std::string> inputs;            // extra files whose edits rerun it
+};
+
 struct ModuleDecl {
     std::string plugin;
     std::string name;
@@ -55,6 +66,7 @@ struct ModuleDecl {
     std::vector<std::string> public_link_flags; // extra link-flag tokens, propagated (KILN-3 analog)
     std::vector<std::string> flags;           // extra compile-flag tokens (KILN-1)
     std::vector<EmbedDecl> embeds;
+    std::optional<CMakeConfigureDecl> cmake_configure;
     std::string file;
     int line = 0;
 };
@@ -135,6 +147,7 @@ struct CLibraryDecl {
     // flatc build output); the gen dir joins the library's private includes.
     std::vector<std::string> fbs_sources;
     std::string fbs_tool;
+    std::optional<CMakeConfigureDecl> cmake_configure;
     std::string file;
     int line = 0;
 };

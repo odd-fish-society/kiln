@@ -341,6 +341,28 @@ bytes and size, sorted by name) and `std_lib_count`, and compiles the table into
 module. Editing an embedded file rebuilds the table and relinks; nothing that includes
 the header recompiles.
 
+### Running a library's CMake configure
+
+Some libraries generate a header, such as a `config.h`, from their own CMake configure.
+`cmake_configure` runs it and puts the files you name on the library's include path:
+
+```cluau
+c_library "curl" {
+    sources = glob("dep:curl/lib/**/*.c"),
+    includes = { "dep:curl/include", "dep:curl/lib" },
+    cmake_configure = {
+        source = "dep:curl",
+        options = { CURL_USE_MBEDTLS = "ON", BUILD_SHARED_LIBS = "OFF" },
+        outputs = { "lib/curl_config.h" },
+    },
+}
+```
+
+The configure runs with your workspace's compilers, with downloads and CMake's package
+registries off, and with its home folder inside `.kiln/`, so it fetches nothing and writes
+nothing outside your workspace. It reruns when an option changes or when a file it read
+changes. You need `cmake` (and `ninja` or `make`) only when a build uses the rule.
+
 `kiln check` type-checks every manifest against `types/build.d.luau` (yours, or the one
 that comes with Kiln) in strict mode, with the errors on your cluau lines, so it's worth
 running before you build. There's no

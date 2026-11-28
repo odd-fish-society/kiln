@@ -557,13 +557,92 @@ int decl_module(lua_State* L) {
     return 1;
 }
 
+// cmake_configure = { source, options, outputs, base, inputs } (spec §7.5), on
+// a module or a c_library: `what` names the declaring library in errors.
+CMakeConfigureDecl read_cmake_configure(lua_State* L, int idx, EvalState* st, const std::string& what) {
+    if (!lua_istable(L, idx))
+        luaL_typeerrorL(L, idx, "cmake_configure");
+    validate_fields(L, idx, st, {"source", "options", "outputs", "base", "inputs"}, {});
+    CMakeConfigureDecl c;
+    bool present = false;
+    const std::string source = get_string_field(L, idx, "source", true, present);
+    c.source = manifest_path(L, st, source);
+    if (c.source == ".." || util::starts_with(c.source, "../"))
+        luaL_error(L, "%s: cmake_configure source escapes the workspace: %s", what.c_str(), source.c_str());
+
+    // Kiln sets these itself, so the configure fetches nothing, writes
+    // nothing outside the workspace and probes the compilers the build uses.
+    static const std::set<std::string> kReserved = {
+        "CMAKE_BUILD_TYPE", "CMAKE_C_COMPILER", "CMAKE_CXX_COMPILER", "CMAKE_MAKE_PROGRAM",
+        "CMAKE_EXPORT_PACKAGE_REGISTRY", "CMAKE_EXPORT_NO_PACKAGE_REGISTRY",
+        "CMAKE_FIND_USE_PACKAGE_REGISTRY", "CMAKE_FIND_USE_SYSTEM_PACKAGE_REGISTRY",
+        "CMAKE_FIND_PACKAGE_NO_PACKAGE_REGISTRY", "CMAKE_FIND_PACKAGE_NO_SYSTEM_PACKAGE_REGISTRY",
+        "FETCHCONTENT_FULLY_DISCONNECTED"};
+    lua_getfield(L, idx, "options");
+    if (!lua_isnil(L, -1)) {
+        if (!lua_istable(L, -1))
+            luaL_typeerrorL(L, -1, "options");
+        lua_pushnil(L);
+        while (lua_next(L, -2) != 0) {
+            if (lua_type(L, -2) != LUA_TSTRING)
+                luaL_error(L, "%s: cmake_configure options are { NAME = value } pairs", what.c_str());
+            const std::string key = lua_tostring(L, -2);
+            if (kReserved.count(key))
+                luaL_error(L, "%s: cmake_configure sets %s itself; it can't be an option", what.c_str(),
+                           key.c_str());
+            // CMake's values are strings; a boolean is "ON" or "OFF".
+            if (lua_type(L, -1) != LUA_TSTRING)
+                luaL_error(L, "%s: cmake_configure option %s must be a string (CMake's booleans are \"ON\" and \"OFF\")",
+                           what.c_str(), key.c_str());
+            c.options[key] = lua_tostring(L, -1);
+            lua_pop(L, 1);
+        }
+    }
+    lua_pop(L, 1);
+
+    c.outputs = get_strvec_field(L, idx, "outputs");
+    if (c.outputs.empty())
+        luaL_error(L, "%s: cmake_configure needs `outputs` (the files of its build folder to use)", what.c_str());
+    std::string base = get_string_field(L, idx, "base", false, present);
+    while (!base.empty() && base.back() == '/')
+        base.pop_back();
+    std::set<std::string> seen;
+    for (auto& o : c.outputs) {
+        if (o.empty() || o[0] == '/' || o == ".." || util::starts_with(o, "../") ||
+            o.find("/../") != std::string::npos)
+            luaL_error(L, "%s: cmake_configure output %s must be a path inside its build folder", what.c_str(),
+                       o.c_str());
+        std::string entry;
+        if (base.empty())
+            entry = util::path_basename(o);
+        else if (util::starts_with(o, base + "/"))
+            entry = o.substr(base.size() + 1);
+        else
+            luaL_error(L, "%s: cmake_configure output %s is not under its base %s", what.c_str(), o.c_str(),
+                       base.c_str());
+        if (!seen.insert(entry).second)
+            luaL_error(L, "%s: cmake_configure has two outputs named '%s' (set `base` to keep their folders)",
+                       what.c_str(), entry.c_str());
+        c.entries.push_back(entry);
+    }
+
+    lua_getfield(L, idx, "inputs");
+    if (!lua_isnil(L, -1) && !read_fileset(L, -1, st, "inputs", c.inputs))
+        luaL_typeerrorL(L, -1, "inputs");
+    lua_pop(L, 1);
+    std::sort(c.inputs.begin(), c.inputs.end());
+    c.inputs.erase(std::unique(c.inputs.begin(), c.inputs.end()), c.inputs.end());
+    return c;
+}
+
 int spec_module(lua_State* L) {
     EvalState* st = state_from(L);
     luaL_checktype(L, 2, LUA_TTABLE);
     validate_fields(L, 2, st,
                     {"sources", "exclude", "public_includes", "private_includes", "public_defines",
                      "private_defines", "deps", "platforms", "configs", "cpp_std", "pch",
-                     "syslibs", "public_syslibs", "public_link_flags", "flags", "embed"},
+                     "syslibs", "public_syslibs", "public_link_flags", "flags", "embed",
+                     "cmake_configure"},
                     {});
     if (st->decls.modules.empty())
         luaL_error(L, "internal: module spec without declaration");
@@ -683,6 +762,11 @@ int spec_module(lua_State* L) {
     }
     lua_pop(L, 1);
 
+    lua_getfield(L, 2, "cmake_configure");
+    if (!lua_isnil(L, -1))
+        m.cmake_configure = read_cmake_configure(L, lua_gettop(L), st, "module '" + m.name + "'");
+    lua_pop(L, 1);
+
     lua_getfield(L, 2, "deps");
     if (!lua_isnil(L, -1)) {
         if (!lua_istable(L, -1))
@@ -799,7 +883,7 @@ int spec_c_library(lua_State* L) {
                     {"sources", "includes", "public_includes", "defines", "platforms",
                      "configs", "c_std", "cpp_std", "syslibs", "public_syslibs",
                      "public_link_flags", "flags", "proto_sources", "proto_tool",
-                     "fbs_sources", "fbs_tool"},
+                     "fbs_sources", "fbs_tool", "cmake_configure"},
                     {});
     if (st->decls.c_libraries.empty())
         luaL_error(L, "internal: c_library spec without declaration");
@@ -847,6 +931,10 @@ int spec_c_library(lua_State* L) {
     c.fbs_tool = get_string_field(L, 2, "fbs_tool", false, present);
     if (!c.fbs_sources.empty() && c.fbs_tool.empty())
         luaL_error(L, "c_library '%s': fbs_sources needs fbs_tool", c.name.c_str());
+    lua_getfield(L, 2, "cmake_configure");
+    if (!lua_isnil(L, -1))
+        c.cmake_configure = read_cmake_configure(L, lua_gettop(L), st, "c_library '" + c.name + "'");
+    lua_pop(L, 1);
     return 0;
 }
 

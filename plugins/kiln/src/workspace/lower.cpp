@@ -264,6 +264,82 @@ std::string debug_for(const ConfigTuple& ct) {
     return (ct.config == "dev" || ct.config == "editor") ? "1" : "0";
 }
 
+// A tool named in the workspace `tools` table (its value as written), else
+// found on PATH (an absolute path); "" when neither has it.
+std::string tool_or_path(const LowerCtx& ctx, const std::string& name) {
+    auto it = ctx.ws->config.tools.find(name);
+    if (it != ctx.ws->config.tools.end())
+        return it->second;
+    return util::find_in_path(name);
+}
+
+// cmake_configure (spec §7.5): one task configures `c.source` in its own
+// build folder and copies the named outputs into the library's include
+// folder, which the caller adds to the library's private includes; every
+// compile of the library waits for the task.
+struct CMakeConfigureLowered {
+    TaskId task;
+    std::string include_dir;
+};
+Result<CMakeConfigureLowered> lower_cmake_configure(Scheduler& sched, LowerCtx& ctx, const std::string& plugin,
+                                                    const std::string& pdir, const std::string& lib,
+                                                    const luau::CMakeConfigureDecl& c, const std::string& site,
+                                                    const std::string& cc, const std::string& cxx) {
+    using R = Result<CMakeConfigureLowered>;
+    const std::string who = site + ": cmake_configure of " + plugin + "/" + lib;
+    const std::string cmake = tool_or_path(ctx, "cmake");
+    if (cmake.empty())
+        return R::fail(who + " needs cmake, which is neither in the workspace's `tools` table nor on PATH");
+    std::error_code ec;
+    const bool found = cmake.find('/') == std::string::npos
+                           ? !util::find_in_path(cmake).empty()
+                           : fs::is_regular_file(fs::path(cmake).is_absolute() ? fs::path(cmake) : ctx.ws->root / cmake, ec);
+    if (!found)
+        return R::fail(who + " needs cmake, and the `tools` table's " + cmake + " doesn't exist");
+    // The generator only has to exist for the configure to run: Ninja when
+    // there is one, else Make.
+    std::string generator = "Ninja", make_program = tool_or_path(ctx, "ninja");
+    if (make_program.empty()) {
+        generator = "Unix Makefiles";
+        make_program = tool_or_path(ctx, "make");
+    }
+    if (make_program.empty())
+        return R::fail(who + " needs ninja or make for CMake's generator; neither is in the `tools` table or on PATH");
+    if (!fs::is_regular_file(ctx.ws->root / c.source / "CMakeLists.txt", ec))
+        return R::fail(who + ": " + c.source + " holds no CMakeLists.txt");
+
+    const std::string cfg = cfg_name(ctx.ct);
+    std::map<std::string, std::string> params;
+    params["source"] = c.source;
+    params["build_dir"] = ".kiln/out/" + cfg + "/cmake/" + plugin + "/" + lib;
+    params["include_dir"] = ".kiln/out/" + cfg + "/gen/" + plugin + "/cmake/" + lib;
+    params["build_type"] = opt_for(ctx.ct) == "0" ? "Debug" : "Release";
+    params["generator"] = generator;
+    params["make_program"] = make_program;
+    params["tool"] = cmake;
+    set_tool_hash(ctx, params, cmake);
+    params["cc"] = cc;
+    params["cxx"] = cxx;
+    params["cc_hash"] = ctx.toolchain->fingerprint(cc, ctx.ws->root, true);
+    params["cxx_hash"] = ctx.toolchain->fingerprint(cxx, ctx.ws->root, true);
+    for (auto& [k, v] : c.options)
+        params["option." + k] = v;
+    set_indexed(params, "output", c.outputs);
+    set_indexed(params, "entry", c.entries);
+    std::vector<std::string> outputs;
+    for (auto& e : c.entries)
+        outputs.push_back(params["include_dir"] + "/" + e);
+    std::vector<std::string> inputs = c.inputs;
+    inputs.push_back(c.source + "/CMakeLists.txt");
+    inputs = sorted_uniq(std::move(inputs));
+    TaskDecl d = make_task(ctx, "cmake_configure", pdir + "/" + lib + "/cmake_configure", params, inputs, {},
+                           outputs, "", code_variant(ctx, "cmake_configure", params, {}));
+    CMakeConfigureLowered out{d.id, params["include_dir"]};
+    if (auto added = sched.add(std::move(d)); !added.ok())
+        return R::fail(added.error);
+    return R::success(std::move(out));
+}
+
 } // namespace
 
 std::string graph_dir(const ConfigTuple& ct) {
@@ -795,6 +871,13 @@ Result<void> lower_plugin(Scheduler& sched, LowerCtx& ctx, const std::string& pl
                 KILN_TRY(void_result(sched.add(std::move(td))));
             }
         }
+        if (m.cmake_configure) {
+            auto cm = lower_cmake_configure(sched, ctx, plugin, pdir, m.name, *m.cmake_configure, site, cc, cxx);
+            if (!cm.ok())
+                return Result<void>::fail(cm.error);
+            includes.push_back(cm->include_dir);
+            iface_deps.push_back(cm->task);
+        }
         for (auto& odep : declset.plugin->optional_deps)
             defines.push_back("KILN_HAS_" + util::to_upper(odep) + "=" +
                               (ctx.declsets.count(odep) ? "1" : "0"));
@@ -1033,6 +1116,17 @@ Result<void> lower_plugin(Scheduler& sched, LowerCtx& ctx, const std::string& pl
             fbs_gen_dir = ".kiln/out/" + cfg_name(ctx.ct) + "/gen/" + plugin + "/fbs/" + c.name;
         }
 
+        std::optional<TaskId> cmake_task;
+        std::string cmake_include_dir;
+        if (c.cmake_configure) {
+            auto cm = lower_cmake_configure(sched, ctx, plugin, pdir, c.name, *c.cmake_configure,
+                                            c.file + ":" + std::to_string(c.line), cc, cxx);
+            if (!cm.ok())
+                return Result<void>::fail(cm.error);
+            cmake_task = cm->task;
+            cmake_include_dir = cm->include_dir;
+        }
+
         std::vector<std::string> clib_incs = c.includes;
         for (auto& p : c.public_includes)
             clib_incs.push_back(p);
@@ -1040,6 +1134,8 @@ Result<void> lower_plugin(Scheduler& sched, LowerCtx& ctx, const std::string& pl
             clib_incs.push_back(proto_gen_dir);
         if (!fbs_gen_dir.empty())
             clib_incs.push_back(fbs_gen_dir);
+        if (!cmake_include_dir.empty())
+            clib_incs.push_back(cmake_include_dir);
         clib_incs = sorted_uniq(std::move(clib_incs));
         // Every TU of a proto library may include a generated .pb.h, so all
         // of them wait for the generation, not only the .pb.cc.
@@ -1048,6 +1144,8 @@ Result<void> lower_plugin(Scheduler& sched, LowerCtx& ctx, const std::string& pl
             compile_deps.push_back(*proto_gen_task);
         if (fbs_gen_task)
             compile_deps.push_back(*fbs_gen_task);
+        if (cmake_task)
+            compile_deps.push_back(*cmake_task);
         // The library's variant (see code_variant).
         Hash256 cvariant;
         {

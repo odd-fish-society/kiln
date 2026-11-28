@@ -522,6 +522,7 @@ module(name: string)(spec: {
   platforms: {string}?, configs: {string}?,          // filters, data rather than logic
   cpp_std: string?,                    // default from the workspace
   embed: { name*, files*, base? } | {{...}}?,       // files compiled in as a table (§7.4)
+  cmake_configure: { source*, options?, outputs*, base?, inputs? }?,  // a CMake configure's files (§7.5); c_library too
 })
 
 cook(name: string)(spec: {
@@ -1275,6 +1276,70 @@ The tests (KE) cover the table's contents, order and sizes with and without `bas
 empty file, two tables in one module, an edit rebuilding only the table, files joining
 and leaving the glob, the naming errors, one name used by two modules of a target, and
 every byte value (with escapes and digits right after them) coming through unchanged.
+
+### 7.5 Configuring with CMake
+
+Some libraries only produce a header of theirs, such as a `config.h` of the features the
+system has, through their own CMake configure. A module or c_library can run it and use
+what it writes:
+
+```cluau
+c_library "curl" {
+    sources = glob("dep:curl/lib/**/*.c"),
+    includes = { "dep:curl/include", "dep:curl/lib" },
+    cmake_configure = {
+        source = "dep:curl",
+        options = { CURL_USE_MBEDTLS = "ON", BUILD_SHARED_LIBS = "OFF" },
+        outputs = { "lib/curl_config.h" },
+    },
+}
+```
+
+`source` is the folder holding the project's `CMakeLists.txt`. One task configures it in
+its own build folder, `.kiln/out/<config>/cmake/<plugin>/<library>/`, emptied first so no
+setting from an earlier run is left in the cache. Each of `outputs` (a path in the build
+folder) is then copied to `.kiln/out/<config>/gen/<plugin>/cmake/<library>/`, under its file
+name or, with `base`, its path under that folder, the way `embed` names its entries. That
+folder joins the library's private include path, and every compile of the library waits
+for the task. `options` become `-D<name>=<value>`. Their values are strings, as CMake's are, so a
+boolean is `"ON"` or `"OFF"`.
+
+The configure is kept inside the workspace and matched to the build:
+
+- Downloads are off (`FETCHCONTENT_FULLY_DISCONNECTED`) and so are CMake's user and system
+  package registries, for both export and lookup. `HOME` and the `XDG_` folders point into
+  the build folder, so nothing CMake would keep in a home directory lands outside it.
+- The caller's `CMAKE_*`, `CTEST_*`, `CC`, `CXX` and flag variables (`CFLAGS`, `CXXFLAGS`,
+  `CPPFLAGS`, `LDFLAGS`) don't reach it.
+- The compilers are the workspace's `cc` and `cxx` tools, so the configure probes the
+  compilers the library is built with, and the config sets `CMAKE_BUILD_TYPE` (`Release`
+  for an optimized config, else `Debug`).
+- These settings are Kiln's; naming one of them in `options` is an error.
+
+`cmake` is a tool like any other: the `tools` table's, else the one on `PATH`, and the
+generator is Ninja when there is a `ninja`, else Unix Makefiles. Only a build that lowers
+the library needs them. Without one the build fails with the library's name and its
+manifest line, and a `tools` entry that doesn't exist says so.
+
+The task is cached like any other. Its digest covers the options, the source folder's
+`CMakeLists.txt`, the `cmake` binary's hash and the compilers' identity. After a run Kiln
+reads CMake's file API (the `cmakeFiles` object, CMake 3.14 or newer) and records every
+file CMake read in the workspace as an input, so an edit to an included `.cmake` file or
+a `configure_file` template reruns it and any other edit doesn't. CMake's own modules are
+left out, since the binary's hash covers them. A file the project reads with `file(READ)`
+isn't reported; listing it in `inputs` reruns the configure when it changes.
+
+An output that holds the workspace's absolute path, or the source folder's (as written or
+with links resolved), is an error: anything compiled from it would differ between two
+checkouts. A clean configure prints nothing, and a failed one or one with warnings shows
+CMake's output and the path of its configure log.
+
+The tests (KM) cover a header compiled into a module and into a c_library, a second build
+running nothing, an option change and an edit to an included module rerunning the
+configure while an unrelated edit doesn't, `inputs`, a dependency's folder from the store,
+a missing `cmake`, an output holding the workspace's path, a reserved option, an output
+outside the build folder, a source with no `CMakeLists.txt`, and a configure that sees no
+caller settings and writes nothing to the caller's home.
 
 ## 7a. Self-hosting
 

@@ -24,12 +24,26 @@ export type ModuleDeps = {
 }
 
 -- `embed` on a module: the files' bytes in a generated table, <name>_files and
--- <name>_count, declared in "<name>.embed.h" (spec §7.3). Each entry is named
+-- <name>_count, declared in "<name>.embed.h" (spec §7.4). Each entry is named
 -- by the file's name, or its path under `base` when given.
 export type EmbedSpec = {
     name: string,
     files: FileSet,
     base: string?,
+}
+
+-- `cmake_configure` on a module or c_library: a CMake configure of `source`
+-- whose `outputs` (files of its build folder) are copied onto the library's
+-- private include path (spec §7.5). Each lands under its file name, or its
+-- path under `base` when given. Option values are strings (CMake's booleans
+-- are "ON" and "OFF"); `inputs` are files the configure reads without CMake
+-- reporting them.
+export type CMakeConfigureSpec = {
+    source: string,
+    options: { [string]: string }?,
+    outputs: { string },
+    base: string?,
+    inputs: FileSet?,
 }
 
 export type ModuleSpec = {
@@ -49,6 +63,7 @@ export type ModuleSpec = {
     public_link_flags: { string? }?,
     flags: { string? }?,
     embed: EmbedSpec | { EmbedSpec }?,
+    cmake_configure: CMakeConfigureSpec?,
 }
 
 export type CookSpec = {
@@ -82,6 +97,7 @@ export type CLibrarySpec = {
     -- required together.
     fbs_sources: FileSet?,
     fbs_tool: string?,
+    cmake_configure: CMakeConfigureSpec?,
 }
 
 export type TargetSpec = {
