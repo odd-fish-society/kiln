@@ -19,6 +19,8 @@ the manifest API; every entry says whether existing manifests need to change.
 - Reading `config` in the workspace file or a target file is an error. Those files are
   read once for every config, so a config test there always saw an empty value and
   matched nothing; config-dependent settings belong on a module.
+- Kiln's cluau submodule points at cluau's tagged v0.5.0 commit. The old pin was on no
+  branch, so a recursive clone couldn't check it out. Kiln's suite uses hamr 0.2.0.
 
 ## 0.4.0
 
