@@ -31,6 +31,16 @@ struct Workspace {
     std::map<std::string, std::string> target_files;      // name → rel path
     std::vector<luau::CommandDecl> commands;              // declaration order
     std::string workspace_file = "kiln.workspace.cluau";
+    // Composition (`workspaces`): the included workspace (its path) each
+    // plugin and target came from; absent for the workspace's own.
+    std::map<std::string, std::string> plugin_origin;
+    std::map<std::string, std::string> target_origin;
+    // An included workspace's plugin the consumer's own of that name replaced:
+    // name -> the included manifest's path.
+    std::map<std::string, std::string> replaced_plugins;
+    // Composition notes for the build to show (a dependency pinned at two
+    // commits, ...).
+    std::vector<std::string> warnings;
 };
 
 // A manifest role is `<stem>.cluau`, translated before it is evaluated. The file

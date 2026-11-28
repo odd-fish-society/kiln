@@ -19,6 +19,10 @@ enum class FileKind { Workspace, PluginManifest, TargetFile, Helper, RuleLibrary
 struct ManifestEnvOptions {
     fs::path workspace_root;
     fs::path manifest_dir; // primary file dir; globs root here
+    // Where `require "build/x"` looks: an included workspace's root for its own
+    // manifests, else (empty) workspace_root. Required files are still
+    // recorded workspace-relative.
+    fs::path require_root;
     FileKind kind = FileKind::PluginManifest;
     std::string platform = "linux";
     std::string config = "dev";

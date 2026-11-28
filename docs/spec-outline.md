@@ -600,7 +600,8 @@ exempt, since they define functions.
 ### 6.3 require()
 
 Kiln implements `require` itself. `require "build/cpp_defaults"` loads
-`<workspace>/build/cpp_defaults.cluau`. A path with `..` or an absolute path is an
+`<workspace>/build/cpp_defaults.cluau` (in an included workspace's manifests, that
+workspace's own file: §6.10). A path with `..` or an absolute path is an
 error, and so is a module left in Luau (§6.7). A required module runs in the same restricted environment and is cached for the
 rest of the evaluation, and each required file's path and content hash become inputs of
 the expansion.
@@ -949,6 +950,70 @@ and `kiln cache --prune`, git being absent (an error to fetch, unneeded once the
 are there), a relative `git` from a subfolder, an inherited `GIT_DIR`, the mirror's ref
 and gc setting, an override keeping its tree through a prune, and broken users
 records.
+
+### 6.10 Composing workspaces
+
+A workspace can build workspaces that sit inside it as part of itself:
+
+```cluau
+workspace "game" {
+    workspaces = {
+        { path = "libs/hamr", layer = "third_party" },
+    },
+}
+```
+
+Each entry names a folder inside the workspace holding a `kiln.workspace.cluau` (a
+library's own repository, usually a git submodule). Kiln reads that file for its plugin
+roots and its dependencies and ignores the rest of it: the consumer's pools, tools,
+configs and settings apply to everything. Commands run inside the included folder still
+build it on its own, as its own workspace.
+
+- **Plugins and targets join.** The included workspace's plugins join the consumer's in
+  `layer` (required when the consumer's plugin roots declare layers, an error
+  otherwise), and its `build/*.target.cluau` join the consumer's targets. Its manifests
+  keep their own helpers: in its plugin manifests, target files and workspace file,
+  `require "build/x"` loads its `build/x.cluau`. Required files are still recorded by
+  their workspace-relative paths, so both helpers are inputs of their own.
+- **One plugin per name.** A plugin of the consumer's own with the same name as an
+  included one is used instead of it. Any other duplicate plugin or target, between two
+  included workspaces or an included workspace and the consumer, is an error naming
+  both files.
+- **Dependencies.** An included workspace's `dependency` is fetched into the consumer's
+  store and linked at the consumer's `.kiln/deps/<name>` when its own wrapper plugin of
+  that name is the one used. When the consumer, or another plugin of that name, stands
+  in, it isn't fetched. A dependency the consumer also declares uses the consumer's pin;
+  a different repository or commit is a warning naming both declarations. An included
+  workspace can't include workspaces of its own.
+- **Extensions.** A consumer's plugin manifest may append to a module (or c_library) of
+  another plugin:
+
+  ```cluau
+  extend "wisp/wisp" {
+      public_defines = { config.config != "shipping" && "WISP_DEBUG_TOOLS" || nil },
+      flags = sanitizers.flags,
+  }
+  ```
+
+  The fields are a module's lists: `public_includes`, `private_includes`,
+  `public_defines`, `private_defines`, `deps`, `syslibs`, `public_syslibs`,
+  `public_link_flags` and `flags` (a c_library takes no public defines and no deps).
+  An extension only appends; it can't remove or replace anything. Extensions apply when
+  a target is lowered, in plugin order, so a plugin's cached expansion is never edited.
+  One naming a plugin the workspace doesn't have, or a module the plugin doesn't
+  declare, is an error; one naming a plugin the target hasn't enabled does nothing.
+- `kiln check` checks the consumer's own manifests. An included workspace's are its own
+  repository's to check.
+
+The precompiled header of a module lives in the module's variant folder, like its
+objects, so one module built for two targets with different settings keeps two.
+
+The tests (KW) cover the joined plugins, targets and dependencies with an included
+helper of the same path as the consumer's, a consumer's plugin standing in for an
+included one (and its dependency not fetched), duplicate plugins and targets, a missing
+or outside folder, a dependency pinned differently by the consumer, extensions (two of
+them, one removed, a missing module or plugin, a bad name), layers, `kiln check`'s
+scope, and two variants' precompiled headers.
 
 ## 7. Two graphs
 

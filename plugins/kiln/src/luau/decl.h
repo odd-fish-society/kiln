@@ -203,6 +203,9 @@ struct WorkspaceDecl {
     std::string smoke_hamr;
     // Nested inside another workspace, share the outermost one's store.
     bool share_store = true;
+    // Workspaces inside this one built as part of it: `workspaces = {{ path,
+    // layer }}`, their plugins joining `layer` (empty: unlayered).
+    std::vector<PluginRootDecl> workspaces;
 };
 
 // `command "name" { help, build, run, config }` in the workspace manifest: a
@@ -218,6 +221,24 @@ struct CommandDecl {
 };
 
 // Everything a single file evaluation produced (declaration-only).
+// `extend "plugin/module" { ... }` in a plugin manifest: entries appended to
+// another plugin's module or c_library (a consumer's settings for an
+// included workspace's code). Paths are workspace-relative.
+struct ExtendDecl {
+    std::string target; // "plugin/module"
+    std::vector<std::string> public_includes;
+    std::vector<std::string> private_includes;
+    std::vector<std::string> public_defines;
+    std::vector<std::string> private_defines;
+    std::vector<std::string> deps_public;
+    std::vector<std::string> deps_private;
+    std::vector<std::string> syslibs;
+    std::vector<std::string> public_syslibs;
+    std::vector<std::string> public_link_flags;
+    std::vector<std::string> flags;
+    std::string file; // "file:line" of the declaration
+};
+
 struct DeclSet {
     std::optional<PluginDecl> plugin;
     std::vector<ModuleDecl> modules;   // call order
@@ -227,6 +248,7 @@ struct DeclSet {
     std::optional<WorkspaceDecl> workspace;
     std::vector<CommandDecl> commands; // call order
     std::vector<DependencyDecl> dependencies; // call order
+    std::vector<ExtendDecl> extends;   // call order
     std::vector<std::string> required_files; // sorted, deduped
     std::vector<FileSet> globs;              // call order; each FileSet sorted
 };

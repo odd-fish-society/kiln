@@ -33,6 +33,8 @@ Result<PluginExpansion> expand_plugin(
     luau::ManifestEnvOptions env_opts;
     env_opts.workspace_root = ws.root;
     env_opts.manifest_dir = manifest_dir;
+    if (auto origin = ws.plugin_origin.find(plugin); origin != ws.plugin_origin.end())
+        env_opts.require_root = ws.root / origin->second;
     env_opts.kind = luau::FileKind::PluginManifest;
     env_opts.platform = platform;
     env_opts.config = config;

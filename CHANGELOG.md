@@ -6,6 +6,13 @@ the manifest API; every entry says whether existing manifests need to change.
 
 ## 0.5.0 (unreleased)
 
+- `workspaces = { { path, layer } }` in `kiln.workspace.cluau` builds the workspaces
+  inside it as part of it: their plugins and targets join, their manifests keep their
+  own `build/` helpers, and their dependencies are fetched into the consumer's store. A
+  consumer's plugin of the same name is used instead of an included one, so a shared
+  library is built once; any other duplicate is an error.
+- `extend "plugin/module" { ... }` in a plugin manifest appends defines, flags, includes,
+  dependencies and link settings to another plugin's module or c_library.
 - `.kiln/` holds a `.gitignore` of its own, so a repository needs no ignore line for it.
 - `kiln check` finds the running Kiln's `types/build.d.luau` when the workspace has none,
   so another repository's CI can check its manifests with a released Kiln.

@@ -443,18 +443,22 @@ int require_impl(lua_State* L) {
             if (c == "..")
                 luaL_error(L, "require: '%s' escapes the workspace (no '..' allowed)", name);
     }
+    const fs::path& base = st->opts.require_root.empty() ? st->opts.workspace_root : st->opts.require_root;
     if (rel.find('.') == std::string::npos) {
         // `require "build/x"` is build/x.cluau. A build/x.luau left from before
         // is an error, never a module that silently stopped loading.
-        if (!fs::is_regular_file(st->opts.workspace_root / (rel + ".cluau")) &&
-            fs::is_regular_file(st->opts.workspace_root / (rel + ".luau")))
+        if (!fs::is_regular_file(base / (rel + ".cluau")) && fs::is_regular_file(base / (rel + ".luau")))
             luaL_error(L, "require: %s", cluau_only_error(rel + ".luau").c_str());
         rel += ".cluau";
     } else if (!cluau::IsCluauPath(rel)) {
         luaL_error(L, "require: %s", cluau_only_error(rel).c_str());
     }
 
-    fs::path abs = st->opts.workspace_root / rel;
+    fs::path abs = base / rel;
+    // Recorded (and cached) workspace-relative, so an included workspace's
+    // build/flags and the consumer's are two files.
+    if (!st->opts.require_root.empty())
+        rel = util::norm(fs::relative(abs, st->opts.workspace_root).generic_string());
     if (!fs::is_regular_file(abs))
         luaL_error(L, "require: cannot find module '%s' (looked for %s)", name, rel.c_str());
 
@@ -711,6 +715,64 @@ int spec_module(lua_State* L) {
     return 0;
 }
 
+// ---- extend ---------------------------------------------------------------
+
+int decl_extend(lua_State* L) {
+    EvalState* st = state_from(L);
+    const char* name = luaL_checkstring(L, 1);
+    if (current_kind(st) != FileKind::PluginManifest)
+        luaL_error(L, "`extend` is only allowed in a plugin manifest (plugin.build.cluau)");
+    std::string target = name;
+    auto slash = target.find('/');
+    if (slash == std::string::npos || slash == 0 || slash + 1 == target.size() ||
+        target.find('/', slash + 1) != std::string::npos)
+        luaL_error(L, "extend \"%s\": name a module as \"plugin/module\"", name);
+    ExtendDecl e;
+    e.target = target;
+    e.file = call_site(L, st);
+    st->decls.extends.push_back(std::move(e));
+    lua_newuserdatatagged(L, 1, 1);
+    lua_getfield(L, LUA_REGISTRYINDEX, "kiln_extend_mt");
+    lua_setmetatable(L, -2);
+    return 1;
+}
+
+int spec_extend(lua_State* L) {
+    EvalState* st = state_from(L);
+    luaL_checktype(L, 2, LUA_TTABLE);
+    validate_fields(L, 2, st,
+                    {"public_includes", "private_includes", "public_defines", "private_defines", "deps",
+                     "syslibs", "public_syslibs", "public_link_flags", "flags"},
+                    {});
+    if (st->decls.extends.empty())
+        luaL_error(L, "internal: extend spec without declaration");
+    auto& e = st->decls.extends.back();
+    auto join_inc = [&](std::vector<std::string> raw) {
+        std::vector<std::string> out;
+        for (auto& d : raw)
+            out.push_back(manifest_path(L, st, d));
+        return out;
+    };
+    e.public_includes = join_inc(get_strvec_field(L, 2, "public_includes"));
+    e.private_includes = join_inc(get_strvec_field(L, 2, "private_includes"));
+    e.public_defines = get_strvec_field(L, 2, "public_defines");
+    e.private_defines = get_strvec_field(L, 2, "private_defines");
+    e.syslibs = get_strvec_field(L, 2, "syslibs");
+    e.public_syslibs = get_strvec_field(L, 2, "public_syslibs");
+    e.public_link_flags = get_strvec_field(L, 2, "public_link_flags");
+    e.flags = get_strvec_field(L, 2, "flags");
+    lua_getfield(L, 2, "deps");
+    if (!lua_isnil(L, -1)) {
+        if (!lua_istable(L, -1))
+            luaL_typeerrorL(L, -1, "deps");
+        validate_fields(L, -1, st, {"public", "private"}, {});
+        e.deps_public = get_strvec_field(L, -1, "public");
+        e.deps_private = get_strvec_field(L, -1, "private");
+    }
+    lua_pop(L, 1);
+    return 0;
+}
+
 int decl_c_library(lua_State* L) {
     EvalState* st = state_from(L);
     const char* name = luaL_checkstring(L, 1);
@@ -957,7 +1019,7 @@ int spec_workspace(lua_State* L) {
                     {"name", "pools", "jobs", "tools", "strict_globs", "cpp_std",
                      "c_std", "env_allow", "default_config", "system_libs",
                      "plugin_roots", "rules", "link_record", "test_target", "smoke", "kiln_version",
-                     "share_store"},
+                     "share_store", "workspaces"},
                     {});
     if (!st->decls.workspace)
         luaL_error(L, "internal: workspace spec without declaration");
@@ -1035,6 +1097,27 @@ int spec_workspace(lua_State* L) {
             pr.path = get_string_field(L, -1, "path", true, present);
             pr.layer = get_string_field(L, -1, "layer", false, present);
             w.plugin_roots.push_back(std::move(pr));
+            lua_pop(L, 1);
+        }
+    }
+    lua_pop(L, 1);
+
+    // workspaces: ordered list of { path = "...", layer = "..." } (spec §6.10).
+    lua_getfield(L, 2, "workspaces");
+    if (!lua_isnil(L, -1)) {
+        if (!lua_istable(L, -1))
+            luaL_typeerrorL(L, -1, "workspaces");
+        int n = lua_objlen(L, -1);
+        for (int i = 1; i <= n; ++i) {
+            lua_rawgeti(L, -1, i);
+            if (!lua_istable(L, -1))
+                luaL_error(L, "workspaces entries must be tables { path = \"...\", layer = \"...\" }");
+            validate_fields(L, -1, st, {"path", "layer"}, {});
+            PluginRootDecl inc;
+            bool present = false;
+            inc.path = get_string_field(L, -1, "path", true, present);
+            inc.layer = get_string_field(L, -1, "layer", false, present);
+            w.workspaces.push_back(std::move(inc));
             lua_pop(L, 1);
         }
     }
@@ -1867,6 +1950,11 @@ void install_api(lua_State* L, EvalState* st) {
     lua_setfield(L, LUA_REGISTRYINDEX, "kiln_module_mt");
 
     lua_createtable(L, 0, 1);
+    lua_pushcfunction(L, spec_extend, "spec");
+    lua_setfield(L, -2, "__call");
+    lua_setfield(L, LUA_REGISTRYINDEX, "kiln_extend_mt");
+
+    lua_createtable(L, 0, 1);
     lua_pushcfunction(L, spec_cook, "spec");
     lua_setfield(L, -2, "__call");
     lua_setfield(L, LUA_REGISTRYINDEX, "kiln_cook_mt");
@@ -1914,6 +2002,7 @@ void install_api(lua_State* L, EvalState* st) {
     set_field(L, "module", decl_module);
     set_field(L, "cook", decl_cook);
     set_field(L, "c_library", decl_c_library);
+    set_field(L, "extend", decl_extend);
     set_field(L, "target", decl_target);
     set_field(L, "workspace", decl_workspace);
     set_field(L, "command", decl_command);

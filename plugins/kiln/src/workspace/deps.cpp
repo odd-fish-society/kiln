@@ -322,6 +322,7 @@ fs::path store_dir(const Workspace& ws) { return store_owner(ws) / ".kiln" / "st
 
 Result<SyncResult> sync(const Workspace& ws, const SyncOptions& opts) {
     SyncResult res;
+    res.warnings = ws.warnings;
     std::error_code ec;
     const fs::path deps_dir = ws.root / ".kiln" / "deps";
     std::set<std::string> declared;

@@ -303,7 +303,7 @@ std::vector<TargetSpec> tool_targets(const Workspace& ws, const ResolutionResult
 // (platform, config, `feature.<k>`), so tasks of every target can share it.
 void register_expand_rule(const Workspace& ws, ExpansionMemo& memo) {
     rules::register_host_rule(
-        "expand_plugin", 8, // v8: actions' asset_type; v7: platform/config/features in params; v6: cook rule_version/actions (cluau rules lowered at expansion); v5: c_library fbs_sources/fbs_tool; v4: c_library proto_sources/proto_tool; v3: declset JSON gained a plugin codegen-tool field; v2: module/c_library public_link_flags
+        "expand_plugin", 9, // v9: extends; v8: actions' asset_type; v7: platform/config/features in params; v6: cook rule_version/actions (cluau rules lowered at expansion); v5: c_library fbs_sources/fbs_tool; v4: c_library proto_sources/proto_tool; v3: declset JSON gained a plugin codegen-tool field; v2: module/c_library public_link_flags
         [&ws, &memo](TaskCtx& ctx) -> TaskResult {
             TaskResult r;
             const auto& params = ctx.decl->params;
@@ -477,6 +477,61 @@ Result<void> add_expansions(const Workspace& ws, Scheduler& sched, PlannedTarget
     return Result<void>::success();
 }
 
+// `extend "plugin/module"` declarations, in plugin order: each appends to a
+// module (or c_library) of an enabled plugin. A disabled plugin's module is
+// left alone; a module that doesn't exist is an error.
+Result<void> apply_extensions(const Workspace& ws, LowerCtx& lctx, const std::vector<std::string>& order) {
+    auto append = [](std::vector<std::string>& to, const std::vector<std::string>& from) {
+        to.insert(to.end(), from.begin(), from.end());
+    };
+    for (auto& plugin : order) {
+        for (auto& e : lctx.declsets[plugin].extends) {
+            auto slash = e.target.find('/');
+            std::string tp = e.target.substr(0, slash), tm = e.target.substr(slash + 1);
+            if (!ws.plugin_manifest_paths.count(tp))
+                return Result<void>::fail(e.file + ": extend \"" + e.target + "\": no plugin '" + tp + "'");
+            auto ds = lctx.declsets.find(tp);
+            if (ds == lctx.declsets.end())
+                continue; // not enabled for this target
+            bool found = false;
+            for (auto& m : ds->second.modules) {
+                if (m.name != tm)
+                    continue;
+                found = true;
+                append(m.public_includes, e.public_includes);
+                append(m.private_includes, e.private_includes);
+                append(m.public_defines, e.public_defines);
+                append(m.private_defines, e.private_defines);
+                append(m.deps_public, e.deps_public);
+                append(m.deps_private, e.deps_private);
+                append(m.syslibs, e.syslibs);
+                append(m.public_syslibs, e.public_syslibs);
+                append(m.public_link_flags, e.public_link_flags);
+                append(m.flags, e.flags);
+            }
+            for (auto& c : ds->second.c_libraries) {
+                if (c.name != tm)
+                    continue;
+                found = true;
+                if (!e.public_defines.empty() || !e.deps_public.empty() || !e.deps_private.empty())
+                    return Result<void>::fail(e.file + ": extend \"" + e.target +
+                                              "\": a c_library has no public_defines or deps");
+                append(c.public_includes, e.public_includes);
+                append(c.includes, e.private_includes);
+                append(c.defines, e.private_defines);
+                append(c.syslibs, e.syslibs);
+                append(c.public_syslibs, e.public_syslibs);
+                append(c.public_link_flags, e.public_link_flags);
+                append(c.flags, e.flags);
+            }
+            if (!found)
+                return Result<void>::fail(e.file + ": extend \"" + e.target + "\": plugin '" + tp +
+                                          "' has no module '" + tm + "'");
+        }
+    }
+    return Result<void>::success();
+}
+
 // Reads the target's DeclSets (its expansions ran) and lowers it.
 Result<void> lower_target(const Workspace& ws, Scheduler& sched, PlannedTarget& t) {
     auto& ct = t.r.ct;
@@ -503,6 +558,7 @@ Result<void> lower_target(const Workspace& ws, Scheduler& sched, PlannedTarget& 
         apply_exclusions(ds);
         lctx.declsets[plugin] = std::move(ds);
     }
+    KILN_TRY(apply_extensions(ws, lctx, t.r.order));
     for (auto& plugin : t.r.order) {
         auto lr = lower_plugin(sched, lctx, plugin);
         if (!lr.ok())

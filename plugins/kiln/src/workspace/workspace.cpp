@@ -54,6 +54,7 @@ Result<Workspace> load_workspace(const fs::path& root) {
                                        root.generic_string());
 
     Workspace ws;
+    std::vector<luau::PluginRootDecl> includes;
     ws.root = fs::absolute(root);
     ws.workspace_file = *workspace_file;
     ws.config.plugin_roots = {{"plugins", ""}}; // back-compat default (spec §0)
@@ -93,6 +94,7 @@ Result<Workspace> load_workspace(const fs::path& root) {
         ws.config.default_config = w.default_config;
         ws.config.system_libs = w.system_libs;
         ws.config.share_store = w.share_store;
+        includes = w.workspaces;
         if (w.plugin_roots_declared) {
             ws.config.plugin_roots.clear();
             for (auto& pr : w.plugin_roots) {
@@ -179,21 +181,27 @@ Result<Workspace> load_workspace(const fs::path& root) {
     }
     std::sort(ws.plugins.begin(), ws.plugins.end());
 
-    // Targets: build/*.target.cluau. A build/*.target.luau left from before is an
-    // error; other .luau files in build/ are not Kiln's and are left alone.
-    luau::ManifestEnvOptions topts;
-    topts.workspace_root = ws.root;
-    topts.manifest_dir = ws.root / "build";
-    topts.kind = luau::FileKind::TargetFile;
-    auto build_dir = ws.root / "build";
-    if (fs::is_directory(build_dir, ec)) {
+    // Targets: <base>/build/*.target.cluau. A build/*.target.luau left from
+    // before is an error; other .luau files in build/ are not Kiln's and are
+    // left alone.
+    auto load_targets = [&](const std::string& base) -> Result<void> {
+        luau::ManifestEnvOptions topts;
+        topts.workspace_root = ws.root;
+        topts.manifest_dir = ws.root / base / "build";
+        if (!base.empty())
+            topts.require_root = ws.root / base;
+        topts.kind = luau::FileKind::TargetFile;
+        auto build_dir = ws.root / base / "build";
+        if (!fs::is_directory(build_dir, ec))
+            return Result<void>::success();
         std::vector<fs::path> files;
         for (auto& e : fs::directory_iterator(build_dir, ec)) {
             const std::string name = e.path().filename().generic_string();
             if (!e.is_regular_file(ec) || name.find(".target.") == std::string::npos)
                 continue;
+            std::string rel_name = util::norm(fs::relative(e.path(), ws.root).generic_string());
             if (e.path().extension() == ".luau")
-                return Result<Workspace>::fail(luau::cluau_only_error("build/" + name));
+                return Result<void>::fail(luau::cluau_only_error(rel_name));
             if (e.path().extension() == ".cluau")
                 files.push_back(e.path());
         }
@@ -201,20 +209,134 @@ Result<Workspace> load_workspace(const fs::path& root) {
         for (auto& f : files) {
             auto tres = luau::evaluate_file(f, topts);
             if (!tres.ok())
-                return Result<Workspace>::fail(f.generic_string() + ": " + tres.error);
+                return Result<void>::fail(f.generic_string() + ": " + tres.error);
             if (!tres->decls.target)
-                return Result<Workspace>::fail(f.generic_string() +
-                                               ": missing `target` declaration");
+                return Result<void>::fail(f.generic_string() + ": missing `target` declaration");
             auto t = *tres->decls.target;
             std::string rel = util::norm(fs::relative(f, ws.root).generic_string());
             if (ws.targets.count(t.name))
-                return Result<Workspace>::fail(
-                    "duplicate target '" + t.name + "' (" + rel + " vs " +
-                    ws.target_files[t.name] + ")");
+                return Result<void>::fail("duplicate target '" + t.name + "' (" + rel + " vs " +
+                                          ws.target_files[t.name] + ")");
             ws.targets[t.name] = t;
             ws.target_files[t.name] = rel;
+            if (!base.empty())
+                ws.target_origin[t.name] = base;
         }
+        return Result<void>::success();
+    };
+    if (auto r = load_targets(""); !r.ok())
+        return Result<Workspace>::fail(r.error);
+
+    // ---- composition: workspaces built as part of this one (spec §6.10) -------
+    for (auto& inc : includes) {
+        const std::string base = util::norm(inc.path);
+        if (base.empty() || base == "." || base[0] == '/' || base == ".." || util::starts_with(base, "../"))
+            return Result<Workspace>::fail("workspaces: '" + inc.path +
+                                           "' must be a folder inside the workspace");
+        auto inc_file = find_manifest(ws.root / base, "kiln.workspace", ws.root);
+        if (!inc_file.ok())
+            return Result<Workspace>::fail(inc_file.error);
+        if (inc_file->empty())
+            return Result<Workspace>::fail("workspaces: " + base + " holds no kiln.workspace.cluau" +
+                                           " (a git submodule not checked out?)");
+        int layer_index = 0;
+        if (ws.layered) {
+            if (inc.layer.empty())
+                return Result<Workspace>::fail("workspaces: '" + base +
+                                               "' needs a layer (the plugin roots declare layers)");
+            int found = -1;
+            for (size_t ri = 0; ri < roots.size(); ++ri)
+                if (roots[ri].layer == inc.layer)
+                    found = static_cast<int>(ri);
+            if (found < 0)
+                return Result<Workspace>::fail("workspaces: '" + base + "' names layer '" + inc.layer +
+                                               "', which no plugin root declares");
+            layer_index = found;
+        } else if (!inc.layer.empty()) {
+            return Result<Workspace>::fail("workspaces: '" + base + "' names layer '" + inc.layer +
+                                           "', but the plugin roots declare no layers");
+        }
+
+        luau::ManifestEnvOptions iopts;
+        iopts.workspace_root = ws.root;
+        iopts.manifest_dir = ws.root / base;
+        iopts.require_root = ws.root / base;
+        iopts.kind = luau::FileKind::Workspace;
+        auto ires = luau::evaluate_file(ws.root / base / *inc_file, iopts);
+        if (!ires.ok())
+            return Result<Workspace>::fail(base + "/" + *inc_file + ": " + ires.error);
+        std::vector<PluginRoot> inc_roots = {{"plugins", ""}};
+        if (ires->decls.workspace) {
+            auto& iw = *ires->decls.workspace;
+            if (!iw.workspaces.empty())
+                return Result<Workspace>::fail(base + "/" + *inc_file +
+                                               ": an included workspace can't include workspaces of its own");
+            if (iw.plugin_roots_declared) {
+                inc_roots.clear();
+                for (auto& pr : iw.plugin_roots)
+                    inc_roots.push_back({util::norm(pr.path), pr.layer});
+            }
+        }
+
+        // Its plugins join in the given layer. A plugin of the consumer's own
+        // with the same name replaces it; any other duplicate is an error.
+        for (auto& r : inc_roots) {
+            auto dirs = util::list_dirs(ws.root / base / r.path);
+            if (!dirs.ok())
+                continue;
+            for (auto& d : *dirs) {
+                auto manifest = find_manifest(d, "plugin.build", ws.root);
+                if (!manifest.ok())
+                    return Result<Workspace>::fail(manifest.error);
+                if (manifest->empty())
+                    continue;
+                std::string name = d.filename().generic_string();
+                std::string manifest_rel = util::norm(fs::relative(d / *manifest, ws.root).generic_string());
+                auto have = ws.plugin_manifest_paths.find(name);
+                if (have != ws.plugin_manifest_paths.end()) {
+                    if (!ws.plugin_origin.count(name)) {
+                        ws.replaced_plugins[name] = manifest_rel;
+                        continue;
+                    }
+                    return Result<Workspace>::fail("duplicate plugin '" + name + "' (" + have->second + " vs " +
+                                                   manifest_rel + ")");
+                }
+                ws.plugin_manifest_paths[name] = manifest_rel;
+                ws.plugins.push_back(name);
+                ws.plugin_layer[name] = inc.layer;
+                ws.plugin_layer_index[name] = layer_index;
+                ws.plugin_origin[name] = base;
+            }
+        }
+
+        // Its dependencies: fetched into this workspace's store when its own
+        // wrapper plugin of that name is the one used. The consumer's own
+        // declaration of a name wins (a different pin is a warning).
+        for (auto& d : ires->decls.dependencies) {
+            if (d.git.empty() || d.commit.empty())
+                return Result<Workspace>::fail(d.file + ": dependency '" + d.name +
+                                               "' needs its table: dependency \"" + d.name +
+                                               "\" { git = \"...\", commit = \"...\" }");
+            auto same = std::find_if(ws.config.dependencies.begin(), ws.config.dependencies.end(),
+                                     [&](const DependencyConfig& c) { return c.name == d.name; });
+            if (same != ws.config.dependencies.end()) {
+                if (same->commit != d.commit || same->git != d.git)
+                    ws.warnings.push_back("dependency '" + d.name + "' is pinned at " + same->commit.substr(0, 12) +
+                                          " (" + same->site + ") and at " + d.commit.substr(0, 12) + " (" + d.file +
+                                          "); the first is used");
+                continue;
+            }
+            auto owner = ws.plugin_origin.find(d.name);
+            if (ws.plugin_manifest_paths.count(d.name) && (owner == ws.plugin_origin.end() || owner->second != base))
+                continue; // another plugin of that name stands in for it
+            ws.config.dependencies.push_back({d.name, d.git, d.commit, d.file});
+        }
+
+        if (auto r = load_targets(base); !r.ok())
+            return Result<Workspace>::fail(r.error);
     }
+    std::sort(ws.plugins.begin(), ws.plugins.end());
+
     return Result<Workspace>::success(std::move(ws));
 }
 

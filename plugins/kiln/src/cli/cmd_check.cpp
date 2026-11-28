@@ -49,9 +49,11 @@ Result<int> cmd_check(const fs::path& root_in, const std::string& defs_in) {
 
     // Every manifest role: the workspace file, the plugin manifests, and
     // build/'s targets and helpers.
+    // An included workspace's manifests are its own repository's to check.
     std::vector<std::string> files = {ws->workspace_file};
     for (auto& [name, path] : ws->plugin_manifest_paths)
-        files.push_back(path);
+        if (!ws->plugin_origin.count(name))
+            files.push_back(path);
     for (auto& e : fs::directory_iterator(root / "build", ec)) {
         const std::string ext = e.path().extension().generic_string();
         if (e.is_regular_file(ec) && ext == ".cluau")

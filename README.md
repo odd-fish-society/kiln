@@ -302,6 +302,29 @@ again. Kiln never writes outside the workspace for this, not even to your home f
 To work on a dependency alongside your project, point Kiln at your own clone for a run:
 `kiln build game --dependency luau=../luau`.
 
+### Building other workspaces as part of yours
+
+A library with a Kiln workspace of its own, checked out inside your project (a git
+submodule, say), can be built as part of your workspace instead of through a manifest you
+keep for it:
+
+```cluau
+workspace "game" {
+    workspaces = { { path = "libs/hamr" } },
+}
+```
+
+Its plugins and targets join yours, its manifests keep loading their own `build/`
+helpers, and its dependencies are fetched into your store. Where you already have a
+plugin of the same name (your own Luau, say), yours is used instead of the library's
+copy, so there's one of each. Your own settings for its code go in an `extend`
+declaration in one of your plugin manifests, which adds to a module without changing the
+library's manifest:
+
+```cluau
+extend "hamr/test" { private_defines = { "MY_SETTING=1" } }
+```
+
 ### Embedding files
 
 A module can carry files in its binary, such as scripts, fonts or shaders:

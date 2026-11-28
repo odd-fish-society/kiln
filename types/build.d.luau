@@ -133,6 +133,28 @@ export type WorkspaceSpec = {
     -- Inside another workspace, use the outermost one's dependency store
     -- (default true); false keeps this workspace's own .kiln/store.
     share_store: boolean?,
+    -- Workspaces inside this one built as part of it: their plugins join
+    -- `layer` and their targets join this workspace's (spec §6.10).
+    workspaces: { WorkspaceIncludeSpec }?,
+}
+
+export type WorkspaceIncludeSpec = {
+    path: string,
+    layer: string?,
+}
+
+-- `extend "plugin/module" { ... }`: entries appended to another plugin's
+-- module or c_library (spec §6.10).
+export type ExtendSpec = {
+    public_includes: { string? }?,
+    private_includes: { string? }?,
+    public_defines: { string? }?,
+    private_defines: { string? }?,
+    deps: ModuleDeps?,
+    syslibs: { string? }?,
+    public_syslibs: { string? }?,
+    public_link_flags: { string? }?,
+    flags: { string? }?,
 }
 
 -- `dependency "name" { ... }` (workspace manifest only): a repository Kiln
@@ -242,6 +264,7 @@ declare function plugin(name: string): (spec: PluginSpec) -> ()
 declare function module(name: string): (spec: ModuleSpec) -> ()
 declare function cook(name: string): (spec: CookSpec) -> ()
 declare function c_library(name: string): (spec: CLibrarySpec) -> ()
+declare function extend(name: string): (spec: ExtendSpec) -> ()
 declare function target(name: string): (spec: TargetSpec) -> ()
 declare function workspace(name: string): (spec: WorkspaceSpec) -> ()
 declare function command(name: string): (spec: CommandSpec) -> ()

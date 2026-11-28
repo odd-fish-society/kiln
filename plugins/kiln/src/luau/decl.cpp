@@ -226,6 +226,9 @@ std::string decl_set_to_json(const DeclSet& decls) {
         json roots = json::array();
         for (auto& pr : w.plugin_roots)
             roots.push_back({{"path", pr.path}, {"layer", pr.layer}});
+        json includes = json::array();
+        for (auto& inc : w.workspaces)
+            includes.push_back({{"path", inc.path}, {"layer", inc.layer}});
         j["workspace"] = {{"name", w.name},
                           {"pools", pools},
                           {"jobs", w.jobs},
@@ -243,13 +246,31 @@ std::string decl_set_to_json(const DeclSet& decls) {
                           {"system_libs", strvec(w.system_libs)},
                           {"plugin_roots_declared", w.plugin_roots_declared},
                           {"plugin_roots", roots},
-                          {"share_store", w.share_store}};
+                          {"share_store", w.share_store},
+                          {"workspaces", includes}};
     }
     if (!decls.dependencies.empty()) {
         json deps = json::array();
         for (auto& d : decls.dependencies)
             deps.push_back({{"name", d.name}, {"git", d.git}, {"commit", d.commit}, {"file", d.file}});
         j["dependencies"] = deps;
+    }
+    if (!decls.extends.empty()) {
+        json exts = json::array();
+        for (auto& e : decls.extends)
+            exts.push_back({{"target", e.target},
+                            {"public_includes", strvec(e.public_includes)},
+                            {"private_includes", strvec(e.private_includes)},
+                            {"public_defines", strvec(e.public_defines)},
+                            {"private_defines", strvec(e.private_defines)},
+                            {"deps_public", strvec(e.deps_public)},
+                            {"deps_private", strvec(e.deps_private)},
+                            {"syslibs", strvec(e.syslibs)},
+                            {"public_syslibs", strvec(e.public_syslibs)},
+                            {"public_link_flags", strvec(e.public_link_flags)},
+                            {"flags", strvec(e.flags)},
+                            {"file", e.file}});
+        j["extends"] = exts;
     }
     if (!decls.commands.empty()) {
         json cmds = json::array();
@@ -416,7 +437,29 @@ bool decl_set_from_json(const std::string& s, DeclSet& out) {
                 w.plugin_roots.push_back(std::move(pr));
             }
             w.share_store = v.value("share_store", true);
+            for (auto& iv : v.value("workspaces", json::array())) {
+                PluginRootDecl inc;
+                inc.path = iv.value("path", "");
+                inc.layer = iv.value("layer", "");
+                w.workspaces.push_back(std::move(inc));
+            }
             out.workspace = std::move(w);
+        }
+        for (auto& v : j.value("extends", json::array())) {
+            ExtendDecl e;
+            e.target = v.value("target", "");
+            e.public_includes = to_strvec(v.value("public_includes", json::array()));
+            e.private_includes = to_strvec(v.value("private_includes", json::array()));
+            e.public_defines = to_strvec(v.value("public_defines", json::array()));
+            e.private_defines = to_strvec(v.value("private_defines", json::array()));
+            e.deps_public = to_strvec(v.value("deps_public", json::array()));
+            e.deps_private = to_strvec(v.value("deps_private", json::array()));
+            e.syslibs = to_strvec(v.value("syslibs", json::array()));
+            e.public_syslibs = to_strvec(v.value("public_syslibs", json::array()));
+            e.public_link_flags = to_strvec(v.value("public_link_flags", json::array()));
+            e.flags = to_strvec(v.value("flags", json::array()));
+            e.file = v.value("file", "");
+            out.extends.push_back(std::move(e));
         }
         for (auto& v : j.value("dependencies", json::array())) {
             DependencyDecl d;

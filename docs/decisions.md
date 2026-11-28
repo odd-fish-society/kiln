@@ -997,3 +997,23 @@ is written just before. The trace then kept the pre-run digest, and the next bui
 reran the compile once. A dependency task's declared output is now trusted however
 recently it was written, since its producer finished before the compile started and no
 other task writes it.
+
+## Composing workspaces
+
+From 0.5.0 a workspace can build the workspaces inside it as part of itself (spec §6.10).
+A project that vendors libraries otherwise keeps a second description of each library's
+build, a wrapper manifest that drifts from the library's own. Including the library's
+own workspace keeps one description, which the library's CI checks.
+
+A consumer's plugin of the same name replaces an included one rather than being an
+error, because that is how one copy of a shared library is used: a project that already
+builds Luau keeps its own and the included workspace's wrapper and its dependency step
+aside. Any other duplicate is an error, since two plugins of one name can't both be
+linked. The consumer's settings go into `extend` declarations, which only append: a
+library's own flags and defines stay what its CI tested, and a consumer can't silently
+take one away.
+
+Extensions are applied when a target is lowered, not when the extended plugin is
+expanded. An expansion is cached per plugin and keyed on that plugin's files; folding
+another plugin's extensions into it would make every extension an input of the plugin
+it extends.
