@@ -1722,21 +1722,44 @@ Result<EvalOutput> evaluate_file(const fs::path& file, const ManifestEnvOptions&
 
     install_api(L, &st);
 
-    // Frozen config table.
-    lua_createtable(L, 0, 3);
-    lua_pushstring(L, opts.platform.c_str());
-    lua_setfield(L, -2, "platform");
-    lua_pushstring(L, opts.config.c_str());
-    lua_setfield(L, -2, "config");
-    lua_createtable(L, 0, static_cast<int>(opts.features.size()));
-    for (auto& [k, v] : opts.features) {
-        lua_pushstring(L, v.c_str());
-        lua_setfield(L, -2, k.c_str());
+    // Frozen config table. The workspace file and target files are read once,
+    // before a config is chosen, so there `config` has no fields: reading one
+    // is an error instead of an empty string that quietly matches no config.
+    if (opts.kind == FileKind::Workspace || opts.kind == FileKind::TargetFile) {
+        lua_newtable(L);
+        lua_newtable(L);
+        lua_pushcfunction(
+            L,
+            [](lua_State* L) -> int {
+                const char* key = lua_isstring(L, 2) ? lua_tostring(L, 2) : "?";
+                luaL_error(L,
+                           "config.%s has no value here: the workspace file and target files are "
+                           "read once for every config. Put config-dependent settings on a module "
+                           "(flags, public_link_flags, ...) in a plugin manifest",
+                           key);
+                return 0;
+            },
+            "config");
+        lua_setfield(L, -2, "__index");
+        lua_setmetatable(L, -2);
+        lua_setreadonly(L, -1, true);
+        lua_setglobal(L, "config");
+    } else {
+        lua_createtable(L, 0, 3);
+        lua_pushstring(L, opts.platform.c_str());
+        lua_setfield(L, -2, "platform");
+        lua_pushstring(L, opts.config.c_str());
+        lua_setfield(L, -2, "config");
+        lua_createtable(L, 0, static_cast<int>(opts.features.size()));
+        for (auto& [k, v] : opts.features) {
+            lua_pushstring(L, v.c_str());
+            lua_setfield(L, -2, k.c_str());
+        }
+        lua_setreadonly(L, -1, true);
+        lua_setfield(L, -2, "features");
+        lua_setreadonly(L, -1, true);
+        lua_setglobal(L, "config");
     }
-    lua_setreadonly(L, -1, true);
-    lua_setfield(L, -2, "features");
-    lua_setreadonly(L, -1, true);
-    lua_setglobal(L, "config");
 
     st.kind_stack.push_back(opts.kind);
     int top = lua_gettop(L);

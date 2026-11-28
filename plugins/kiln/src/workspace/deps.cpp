@@ -340,6 +340,8 @@ Result<SyncResult> sync(const Workspace& ws, const SyncOptions& opts) {
                 fs::remove(e.path(), ec);
 
     const fs::path owner = store_owner(ws);
+    util::ensure_kiln_dir(ws.root);
+    util::ensure_kiln_dir(owner);
     const fs::path store = owner / ".kiln" / "store";
     const fs::path users = store / "users";
     const std::string me = user_key(owner, fs::absolute(ws.root).lexically_normal());

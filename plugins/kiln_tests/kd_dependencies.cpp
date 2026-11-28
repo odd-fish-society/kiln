@@ -387,3 +387,21 @@ TEST_CASE("KD.10 a dependency needs its table") {
     CHECK(r.code == 2);
     CHECK(r.out.find("dependency 'lib' needs its table") != std::string::npos);
 }
+
+TEST_CASE("KD.11 .kiln ignores itself, so a repository needs no ignore line for it") {
+    TempDir tmp;
+    auto ws = tmp.path / "ws";
+    write_tree(ws, basic_fixture_files());
+    sh(ws, {"git", "init", "-q"});
+    REQUIRE(run_kiln(ws, build()).code == 0);
+    CHECK(read_file(ws / ".kiln/.gitignore").find("*\n") != std::string::npos);
+    std::string status;
+    sh(ws, {"git", "status", "--porcelain", "--untracked-files=all"}, &status);
+    CHECK(status.find(".kiln") == std::string::npos);
+    CHECK(status.find("plugins/core/src/core.cpp") != std::string::npos);
+
+    // A .gitignore of the user's own is left alone.
+    write_tree(ws, {{".kiln/.gitignore", "# mine\n"}});
+    REQUIRE(run_kiln(ws, build()).code == 0);
+    CHECK(read_file(ws / ".kiln/.gitignore") == "# mine\n");
+}

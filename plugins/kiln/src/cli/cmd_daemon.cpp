@@ -186,7 +186,7 @@ struct HotReload {
         root = fs::absolute(root_).lexically_normal();
         sock_path = root / ".kiln/hotreload.sock";
         std::error_code ec;
-        fs::create_directories(root / ".kiln", ec);
+        util::ensure_kiln_dir(root);
         unlink(sock_path.c_str());
         listen_fd = socket(AF_UNIX, SOCK_STREAM, 0);
         if (listen_fd < 0)

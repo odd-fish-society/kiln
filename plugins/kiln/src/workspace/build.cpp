@@ -687,6 +687,7 @@ Result<BuildOutcome> run_build(const BuildOptions& opts, console::Renderer& rend
     }
 
     // ---- one graph for the run ----------------------------------------------
+    util::ensure_kiln_dir(ws->root);
     TraceStore traces(ws->root / ".kiln/traces.sqlite");
     if (auto o = traces.open(); !o.ok())
         return Result<BuildOutcome>::fail(o.error);

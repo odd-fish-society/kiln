@@ -4,6 +4,15 @@ Each release is an annotated tag (`v0.x.0`, or `v0.x.y` for a release of
 fixes only) whose message is the entry below. Versions before 1.0 may change
 the manifest API; every entry says whether existing manifests need to change.
 
+## 0.5.0 (unreleased)
+
+- `.kiln/` holds a `.gitignore` of its own, so a repository needs no ignore line for it.
+- `kiln check` finds the running Kiln's `types/build.d.luau` when the workspace has none,
+  so another repository's CI can check its manifests with a released Kiln.
+- Reading `config` in the workspace file or a target file is an error. Those files are
+  read once for every config, so a config test there always saw an empty value and
+  matched nothing; config-dependent settings belong on a module.
+
 ## 0.4.0
 
 Dependencies, embedded files, and a CI action. Existing manifests don't need to change.

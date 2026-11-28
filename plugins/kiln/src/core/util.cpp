@@ -144,6 +144,15 @@ Result<std::string> read_file(const fs::path& p) {
     return Result<std::string>::success(ss.str());
 }
 
+void ensure_kiln_dir(const fs::path& root) {
+    std::error_code ec;
+    const fs::path dir = root / ".kiln";
+    fs::create_directories(dir, ec);
+    const fs::path ignore = dir / ".gitignore";
+    if (!fs::exists(ignore, ec))
+        (void)write_file(ignore, "# Written by Kiln: everything in .kiln is built or fetched.\n*\n");
+}
+
 Result<void> write_file(const fs::path& p, std::string_view content) {
     std::error_code ec;
     fs::create_directories(p.parent_path(), ec);

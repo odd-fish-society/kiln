@@ -620,3 +620,43 @@ TEST_CASE("a run's expansion memo evaluates a manifest once per feature set, its
     REQUIRE(fresh.ok());
     CHECK(fresh->decls.globs[0].files.size() == 2);
 }
+
+TEST_CASE("K4.17 the workspace file and target files have no config to read") {
+    // Read once for every config, they would otherwise see an empty config
+    // and a config test there would quietly match nothing.
+    auto base = basic_fixture_files();
+    {
+        TempDir tmp;
+        auto files = base;
+        files["build/game.target.cluau"] =
+            "target \"game\" { platforms = { \"linux\" }, link_flags = config.config == \"dev\" && { \"-g\" } || {} }\n";
+        write_tree(tmp.path, files);
+        auto r = run_kiln(tmp.path, {"build", "--progress=plain", "--workspace", "."});
+        CHECK(r.code != 0);
+        CHECK(r.out.find("config.config has no value here") != std::string::npos);
+        CHECK(r.out.find("public_link_flags") != std::string::npos);
+    }
+    {
+        TempDir tmp;
+        auto files = base;
+        files["kiln.workspace.cluau"] = "workspace \"w\" { default_config = config.platform }\n";
+        write_tree(tmp.path, files);
+        auto r = run_kiln(tmp.path, {"build", "--progress=plain", "--workspace", "."});
+        CHECK(r.code != 0);
+        CHECK(r.out.find("config.platform has no value here") != std::string::npos);
+    }
+}
+
+TEST_CASE("K4.18 kiln check finds the definitions beside the running kiln") {
+    // A workspace with no types/build.d.luau of its own (another repository
+    // checking its manifests in CI) is typed against the running Kiln's file.
+    TempDir tmp;
+    write_tree(tmp.path, {
+        {"kiln.workspace.cluau", "workspace \"w\" {}\n"},
+        {"plugins/p/plugin.build.cluau", "plugin \"p\" {}\nmodule \"m\" { sources = {}, cpp_std = 20 }\n"},
+    });
+    auto r = run_kiln(tmp.path, {"check", "--workspace", "."});
+    CHECK(r.code != 0);
+    CHECK(r.out.find("no types/build.d.luau") == std::string::npos);
+    CHECK(r.out.find("plugins/p/plugin.build.cluau:2") != std::string::npos);
+}

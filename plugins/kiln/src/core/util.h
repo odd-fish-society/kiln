@@ -27,6 +27,9 @@ bool is_inside(const fs::path& root, const fs::path& p);
 
 Result<std::string> read_file(const fs::path& p);
 Result<void> write_file(const fs::path& p, std::string_view content);
+// Creates <root>/.kiln with a .gitignore that ignores everything in it, so a
+// repository needs no ignore line of its own for Kiln's folder.
+void ensure_kiln_dir(const fs::path& root);
 
 // Directory listing helpers (sorted, no symlink follow).
 Result<std::vector<fs::path>> list_dirs(const fs::path& root);

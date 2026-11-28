@@ -21,18 +21,28 @@ Result<int> cmd_check(const fs::path& root_in, const std::string& defs_in) {
     if (!ws.ok())
         return Result<int>::fail(ws.error);
 
-    // The definitions: --defs, else the workspace's own copy, else an
-    // Kiln submodule's (kiln/types/build.d.luau, the file editors type against).
+    // The definitions: --defs, else the workspace's own copy, else a Kiln
+    // submodule's (kiln/types/build.d.luau, the file editors type against),
+    // else the running Kiln's own: a release keeps it at bin/../types, a
+    // source build at the checkout's types/ (.kiln/out/<cfg>/bin/kiln).
     fs::path defs = defs_in;
     std::error_code ec;
+    std::vector<fs::path> candidates = {root / "types/build.d.luau", root / "kiln/types/build.d.luau"};
+    const fs::path exe = fs::read_symlink("/proc/self/exe", ec);
+    if (!ec) {
+        const fs::path bin = exe.parent_path();
+        candidates.push_back(bin / "../types/build.d.luau");
+        candidates.push_back(bin / "../../../../types/build.d.luau");
+    }
     if (defs.empty())
-        for (const fs::path& candidate : {root / "types/build.d.luau", root / "kiln/types/build.d.luau"})
+        for (const fs::path& candidate : candidates)
             if (fs::is_regular_file(candidate, ec)) {
-                defs = candidate;
+                defs = candidate.lexically_normal();
                 break;
             }
     if (defs.empty())
-        return Result<int>::fail("kiln check: no types/build.d.luau (pass --defs <file>)");
+        return Result<int>::fail("kiln check: no types/build.d.luau here or beside the kiln binary "
+                                 "(pass --defs <file>)");
     auto text = util::read_file(defs);
     if (!text.ok())
         return Result<int>::fail(text.error);

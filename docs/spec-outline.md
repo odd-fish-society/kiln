@@ -559,6 +559,11 @@ rule(name: string)(spec: { ... })      // only in a rule library (§6.8)
 config: frozen table {platform, config, features}   // read-only, for data filters
 ```
 
+`config` has values only in plugin manifests and the helpers and rule libraries they
+load. The workspace file and target files are read once for every config, so there
+reading any field of `config` is an error that says to put config-dependent settings on
+a module (`flags`, `public_link_flags`); an empty value would quietly match no config.
+
 `plugin`, `module` and `cook` are only allowed in a plugin manifest, `target` only in a
 target file, and `command` and `dependency` only in the workspace file. Anything else is an error with
 the file and line.
@@ -689,8 +694,10 @@ at the cluau source without any mapping. The expansion's parameters include the
 translator's version, so a new translator re-evaluates every manifest, and the
 determinism canary runs on cluau fixtures.
 
-`kiln check` type-checks every manifest against the definitions of §6.6 before
-anything is evaluated, in strict mode with cluau's own strict rules (`cluau_check`,
+`kiln check` type-checks every manifest against the definitions of §6.6 (`--defs`, else
+the workspace's `types/build.d.luau`, else `kiln/types/build.d.luau`, else the running
+Kiln's own: `bin/../types/build.d.luau` in a release, the checkout's `types/` for a
+source build) before anything is evaluated, in strict mode with cluau's own strict rules (`cluau_check`,
 vendored next to the translator). `require "build/x"` resolves to the helper, so its
 types carry through, and diagnostics point at the cluau lines. `kiln smoke` runs the
 check, and it is also what editors have: there is no language server for cluau

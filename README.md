@@ -318,8 +318,9 @@ bytes and size, sorted by name) and `std_lib_count`, and compiles the table into
 module. Editing an embedded file rebuilds the table and relinks; nothing that includes
 the header recompiles.
 
-`kiln check` type-checks every manifest against `types/build.d.luau` in strict mode, with
-the errors on your cluau lines, so it's worth running before you build. There's no
+`kiln check` type-checks every manifest against `types/build.d.luau` (yours, or the one
+that comes with Kiln) in strict mode, with the errors on your cluau lines, so it's worth
+running before you build. There's no
 language server for cluau manifests yet.
 
 ## Writing rules
@@ -435,7 +436,8 @@ game/gameplay/link:game@linux-dev  REBUILT because:
 
 ## Where Kiln keeps things
 
-Everything Kiln writes goes under `.kiln/`, which you should add to `.gitignore`. Build
+Everything Kiln writes goes under `.kiln/`, which holds a `.gitignore` of its own, so git
+never sees it and your repository needs no ignore line. Build
 products are in `out/<platform>-<config>/`. Kiln's memory of past builds is in
 `traces.sqlite` and `hashcache.sqlite`; you can delete them at any time, and the worst
 that happens is a full rebuild. `compile_commands/` is for IDEs, and `graph/` holds the
