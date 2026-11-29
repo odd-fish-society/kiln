@@ -1020,6 +1020,22 @@ a library that isn't there, so the real plugin wins whichever is listed first, a
 wrappers of one dependency share the first one's pin, the other pin a warning like a
 consumer's. Two real plugins of one name stay an error.
 
+From 0.6.0 an included workspace can include workspaces of its own, and an entry can
+name a dependency instead of a folder. A UI library builds on a platform library and a
+math library that have workspaces of their own; without nesting it had to restate their
+modules and their dependencies in wrappers, a copy of each library's build to keep in
+step by hand. With nesting it includes them, and a project including all three gets each
+once: a workspace is known by its name, the first include of a name is the one used, and
+the consumer's own entries come first, so its choice of a library's version wins over a
+library's choice. The name has to be readable before anything is fetched, so a
+dependency entry is known by its dependency's name and must hold a workspace of that
+name. Entries are taken breadth first rather than depth first so that the consumer's
+order of its own entries can't let a nested include of a library win over the
+consumer's own. A pin that differs is a warning, not an error: a project moves a
+library's pin first and the libraries that use it follow. A dependency's workspace can
+only be read once it is fetched, and a fetch can bring workspaces that declare more, so
+a build loads, fetches and loads again until nothing changes.
+
 The consumer's settings go into `extend` declarations, which only append: a
 library's own flags and defines stay what its CI tested, and a consumer can't silently
 take one away.

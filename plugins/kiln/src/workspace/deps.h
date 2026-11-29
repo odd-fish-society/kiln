@@ -38,6 +38,12 @@ struct SyncResult {
 // longer declared. Writes nothing outside the store owner's folder.
 Result<SyncResult> sync(const Workspace& ws, const SyncOptions& opts);
 
+// Loads the workspace at `root` and syncs its dependencies; when it includes
+// a dependency's workspace (spec §6.10), loads it again after each sync until
+// its dependencies stop changing (a fetched workspace may declare more).
+// `result` gets the last sync's.
+Result<Workspace> load_synced(const fs::path& root, const SyncOptions& opts, SyncResult* result);
+
 // `kiln cache`: the store's trees, mirrors and releases with their sizes;
 // with `prune`, deletes the trees no workspace using the store declares any
 // more (and mirrors left with no tree). Returns the report text.

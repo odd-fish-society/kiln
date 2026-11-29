@@ -320,6 +320,39 @@ fs::path store_owner(const Workspace& ws) {
 
 fs::path store_dir(const Workspace& ws) { return store_owner(ws) / ".kiln" / "store"; }
 
+Result<Workspace> load_synced(const fs::path& root, const SyncOptions& opts, SyncResult* result) {
+    auto ws = load_workspace(root);
+    if (!ws.ok())
+        return ws;
+    auto pins = [](const Workspace& w) {
+        std::vector<std::string> out;
+        for (auto& d : w.config.dependencies)
+            out.push_back(d.name + " " + d.git + " " + d.commit);
+        std::sort(out.begin(), out.end());
+        return out;
+    };
+    // Each round can only add workspaces the last one fetched, so a chain of
+    // them settles within its length; the bound catches pins that flip.
+    for (int round = 0;; ++round) {
+        auto synced = sync(*ws, opts);
+        if (!synced.ok())
+            return Result<Workspace>::fail(synced.error);
+        if (result)
+            *result = std::move(*synced);
+        if (!ws->dependency_workspaces)
+            return ws;
+        auto again = load_workspace(root);
+        if (!again.ok())
+            return again;
+        if (pins(*again) == pins(*ws) && again->pending_workspaces.empty())
+            return again;
+        if (round == 32)
+            return Result<Workspace>::fail("the workspaces included from dependencies keep changing what they "
+                                           "declare");
+        ws = std::move(again);
+    }
+}
+
 Result<SyncResult> sync(const Workspace& ws, const SyncOptions& opts) {
     SyncResult res;
     res.warnings = ws.warnings;

@@ -155,7 +155,10 @@ export type WorkspaceSpec = {
 }
 
 export type WorkspaceIncludeSpec = {
-    path: string,
+    -- A folder inside the workspace holding a kiln.workspace.cluau, or
+    path: string?,
+    -- a declared dependency, whose tree holds one named like it.
+    dependency: string?,
     layer: string?,
 }
 

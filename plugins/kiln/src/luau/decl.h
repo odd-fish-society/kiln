@@ -190,6 +190,9 @@ struct DependencyDecl {
 struct PluginRootDecl {
     std::string path;  // workspace-relative, forward-slash
     std::string layer; // empty ⇒ unlayered
+    // A `workspaces` entry naming a declared dependency instead of a path
+    // (spec §6.10): the workspace in that dependency's tree.
+    std::string dependency;
 };
 
 struct WorkspaceDecl {

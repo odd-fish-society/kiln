@@ -255,7 +255,7 @@ std::string decl_set_to_json(const DeclSet& decls) {
             roots.push_back({{"path", pr.path}, {"layer", pr.layer}});
         json includes = json::array();
         for (auto& inc : w.workspaces)
-            includes.push_back({{"path", inc.path}, {"layer", inc.layer}});
+            includes.push_back({{"path", inc.path}, {"layer", inc.layer}, {"dependency", inc.dependency}});
         j["workspace"] = {{"name", w.name},
                           {"pools", pools},
                           {"jobs", w.jobs},
@@ -470,6 +470,7 @@ bool decl_set_from_json(const std::string& s, DeclSet& out) {
                 PluginRootDecl inc;
                 inc.path = iv.value("path", "");
                 inc.layer = iv.value("layer", "");
+                inc.dependency = iv.value("dependency", "");
                 w.workspaces.push_back(std::move(inc));
             }
             out.workspace = std::move(w);

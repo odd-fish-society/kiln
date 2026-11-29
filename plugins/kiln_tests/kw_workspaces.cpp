@@ -1,8 +1,9 @@
 // KW: composing workspaces (spec §6.10): a workspace inside another builds as
 // part of it - its plugins and targets join, its helpers stay its own, a
 // consumer's plugin of the same name stands in for its own, a dependency's
-// wrapper gives way to any other plugin of its name, and `extend` appends the
-// consumer's settings to its modules.
+// wrapper gives way to any other plugin of its name, an included workspace
+// includes its own (from a folder or a dependency, each workspace once), and
+// `extend` appends the consumer's settings to its modules.
 #include "hamr/test.h"
 
 #include "core/util.h"
@@ -513,4 +514,232 @@ TEST_CASE("KW.11 an included wrapper of a dependency gives way to another includ
         CHECK(run_bin(ws, "app") == 7);
         CHECK(r.out.find("dependency 'lib' is pinned at " + c7.substr(0, 12)) != std::string::npos);
     }
+}
+
+namespace {
+
+// A git repository holding `files`, committed; returns the commit.
+std::string commit_tree(const fs::path& repo, const std::map<std::string, std::string>& files) {
+    fs::create_directories(repo);
+    if (!fs::exists(repo / ".git"))
+        sh(repo, {"git", "init", "-q"});
+    write_tree(repo, files);
+    sh(repo, {"git", "add", "-A"});
+    sh(repo, {"git", "commit", "-q", "--allow-empty", "-m", "c"});
+    std::string head;
+    sh(repo, {"git", "rev-parse", "HEAD"}, &head);
+    return std::string(kiln::util::trim(head));
+}
+
+std::string dependency_decl(const std::string& name, const std::string& git, const std::string& commit) {
+    return "dependency \"" + name + "\" { git = \"" + git + "\", commit = \"" + commit + "\" }\n";
+}
+
+// A workspace `mid` that includes libw's workspace from its dependency.
+std::map<std::string, std::string> mid_workspace(const std::string& name, const std::string& git,
+                                                 const std::string& commit) {
+    return {{"kiln.workspace.cluau", "workspace \"" + name + "\" { workspaces = { { dependency = \"libw\" } } }\n" +
+                                         dependency_decl("libw", git, commit)}};
+}
+
+} // namespace
+
+TEST_CASE("KW.12 a workspace entry names a dependency: its workspace is fetched and joins, and builds alone") {
+    TempDir tmp;
+    const std::string up = (tmp.path / "up").string();
+    auto c7 = commit_lib(tmp.path / "up", 7);
+    auto libw = commit_tree(tmp.path / "libw", lib_workspace(up, c7));
+    auto ws = tmp.path / "ws";
+    write_tree(ws, consumer());
+    write_tree(ws, {{"kiln.workspace.cluau", "workspace \"c\" { strict_globs = true, workspaces = { { dependency = "
+                                             "\"libw\" } } }\n" +
+                                                 dependency_decl("libw", (tmp.path / "libw").string(), libw)}});
+    auto r = run_kiln(ws, build({"app", "libw_tool"}));
+    INFO(r.out);
+    REQUIRE(r.code == 0);
+    CHECK(run_bin(ws, "app") == 7);
+    CHECK(run_bin(ws, "libw_tool") == 107);
+    CHECK(fs::is_symlink(ws / ".kiln/deps/libw"));
+    CHECK(fs::is_symlink(ws / ".kiln/deps/lib")); // libw's own dependency, in the consumer's store
+
+    auto again = run_kiln(ws, build({"app"}));
+    REQUIRE(again.code == 0);
+    CHECK(count_executed(again.out) == 0);
+
+    // A fresh `kiln fetch` brings in both, as a build does.
+    fs::remove_all(ws / ".kiln/deps");
+    auto fetched = run_kiln(ws, {"fetch", "--workspace", "."});
+    INFO(fetched.out);
+    REQUIRE(fetched.code == 0);
+    CHECK(fs::is_symlink(ws / ".kiln/deps/libw"));
+    CHECK(fs::is_symlink(ws / ".kiln/deps/lib"));
+
+    // A new pin of the dependency, whose workspace pins its own dependency
+    // anew, is picked up by the next build.
+    auto c9 = commit_lib(tmp.path / "up", 9);
+    auto libw9 = commit_tree(tmp.path / "libw", lib_workspace(up, c9));
+    write_tree(ws, {{"kiln.workspace.cluau", "workspace \"c\" { strict_globs = true, workspaces = { { dependency = "
+                                             "\"libw\" } } }\n" +
+                                                 dependency_decl("libw", (tmp.path / "libw").string(), libw9)}});
+    auto bumped = run_kiln(ws, build({"app"}));
+    INFO(bumped.out);
+    REQUIRE(bumped.code == 0);
+    CHECK(run_bin(ws, "app") == 9);
+}
+
+TEST_CASE("KW.13 an included workspace includes workspaces of its own, in the layer of the entry that brought it") {
+    TempDir tmp;
+    const std::string up = (tmp.path / "up").string();
+    auto c7 = commit_lib(tmp.path / "up", 7);
+    auto libw = commit_tree(tmp.path / "libw", lib_workspace(up, c7));
+    {
+        // mid includes libw from its dependency; the consumer only includes mid.
+        auto ws = tmp.path / "dep";
+        write_tree(ws, consumer());
+        write_tree(ws, {{"kiln.workspace.cluau",
+                         "workspace \"c\" { strict_globs = true, workspaces = { { path = \"libs/mid\" } } }\n"}});
+        write_tree(ws / "libs/mid", mid_workspace("mid", (tmp.path / "libw").string(), libw));
+        auto r = run_kiln(ws, build({"app", "libw_tool"}));
+        INFO(r.out);
+        REQUIRE(r.code == 0);
+        CHECK(run_bin(ws, "app") == 7);
+        CHECK(fs::is_symlink(ws / ".kiln/deps/libw"));
+        CHECK(!fs::exists(ws / "libs/mid/.kiln"));
+    }
+    {
+        // A nested folder entry, relative to its own workspace.
+        auto ws = tmp.path / "folder";
+        write_tree(ws, consumer());
+        write_tree(ws, {{"kiln.workspace.cluau",
+                         "workspace \"c\" { strict_globs = true, workspaces = { { path = \"libs/mid\" } } }\n"}});
+        write_tree(ws / "libs/mid",
+                   {{"kiln.workspace.cluau", "workspace \"mid\" { workspaces = { { path = \"vendor/libw\" } } }\n"}});
+        write_tree(ws / "libs/mid/vendor/libw", lib_workspace(up, c7));
+        auto r = run_kiln(ws, build({"app"}));
+        INFO(r.out);
+        REQUIRE(r.code == 0);
+        CHECK(run_bin(ws, "app") == 7);
+        // ... and one leading out of its workspace is refused.
+        write_tree(ws / "libs/mid",
+                   {{"kiln.workspace.cluau", "workspace \"mid\" { workspaces = { { path = \"../../x\" } } }\n"}});
+        auto bad = run_kiln(ws, build({"app"}));
+        CHECK(bad.code != 0);
+        CHECK(bad.out.find("libs/mid/kiln.workspace.cluau: workspaces: '../../x' must be a folder inside its "
+                           "workspace") != std::string::npos);
+    }
+    {
+        // Layers: libw joins mid's layer, so a plugin below it can't use it.
+        auto ws = tmp.path / "layers";
+        auto files = consumer();
+        files["kiln.workspace.cluau"] =
+            "workspace \"c\" { strict_globs = true,\n"
+            "    plugin_roots = { { path = \"third\", layer = \"low\" }, { path = \"plugins\", layer = \"high\" } },\n"
+            "    workspaces = { { path = \"libs/mid\", layer = \"high\" } } }\n";
+        write_tree(ws, files);
+        write_tree(ws / "libs/mid", mid_workspace("mid", (tmp.path / "libw").string(), libw));
+        auto r = run_kiln(ws, build({"app"}));
+        INFO(r.out);
+        REQUIRE(r.code == 0);
+        CHECK(run_bin(ws, "app") == 7);
+        write_tree(ws, {{"third/low/plugin.build.cluau",
+                         "plugin \"low\" { public_deps = { \"libw\" } }\n"
+                         "module \"m\" { sources = {}, deps = { public = { \"libw/core\" } } }\n"},
+                        {"build/low.target.cluau",
+                         "target \"low\" { platforms = { \"linux\" }, enable_plugins = { \"low\" }, link = { \"low/m\" } }\n"}});
+        auto bad = run_kiln(ws, build({"low"}));
+        INFO(bad.out);
+        CHECK(bad.code != 0);
+        CHECK(bad.out.find("libw") != std::string::npos);
+    }
+}
+
+TEST_CASE("KW.14 a workspace included again gives way to the first: the consumer's own wins, in either order") {
+    TempDir tmp;
+    const std::string up = (tmp.path / "up").string();
+    auto c7 = commit_lib(tmp.path / "up", 7);
+    auto c9 = commit_lib(tmp.path / "up", 9);
+    auto libw7 = commit_tree(tmp.path / "libw", lib_workspace(up, c7));
+    for (const bool mid_first : {true, false}) {
+        CAPTURE(mid_first);
+        // The consumer's own libw (its lib at 9), and mid's libw from its
+        // dependency (at 7): the consumer's is used, mid's isn't fetched.
+        auto ws = tmp.path / (mid_first ? "mid-first" : "own-first");
+        write_tree(ws, consumer());
+        const std::string order = mid_first ? "{ path = \"libs/mid\" }, { path = \"libs/libw\" }"
+                                            : "{ path = \"libs/libw\" }, { path = \"libs/mid\" }";
+        write_tree(ws, {{"kiln.workspace.cluau",
+                         "workspace \"c\" { strict_globs = true, workspaces = { " + order + " } }\n"}});
+        write_tree(ws / "libs/libw", lib_workspace(up, c9));
+        write_tree(ws / "libs/mid", mid_workspace("mid", (tmp.path / "libw").string(), libw7));
+        auto r = run_kiln(ws, build({"app"}));
+        INFO(r.out);
+        REQUIRE(r.code == 0);
+        CHECK(run_bin(ws, "app") == 9);
+        CHECK(!fs::exists(ws / ".kiln/deps/libw"));
+    }
+    {
+        // Two nested includes of libw at different commits: the first is
+        // used, and the second pin is a warning.
+        auto libw9 = commit_tree(tmp.path / "libw", lib_workspace(up, c9));
+        auto ws = tmp.path / "two";
+        write_tree(ws, consumer());
+        write_tree(ws, {{"kiln.workspace.cluau", "workspace \"c\" { strict_globs = true, workspaces = { "
+                                                 "{ path = \"libs/a\" }, { path = \"libs/b\" } } }\n"}});
+        write_tree(ws / "libs/a", mid_workspace("a", (tmp.path / "libw").string(), libw7));
+        write_tree(ws / "libs/b", mid_workspace("b", (tmp.path / "libw").string(), libw9));
+        auto r = run_kiln(ws, build({"app"}));
+        INFO(r.out);
+        REQUIRE(r.code == 0);
+        CHECK(run_bin(ws, "app") == 7);
+        CHECK(r.out.find("workspace 'libw' is included at " + libw7.substr(0, 12)) != std::string::npos);
+    }
+    {
+        // The consumer's libw a git checkout at another commit than mid's pin:
+        // a warning, and the consumer's is used.
+        auto ws = tmp.path / "checkout";
+        write_tree(ws, consumer());
+        write_tree(ws, {{"kiln.workspace.cluau", "workspace \"c\" { strict_globs = true, workspaces = { "
+                                                 "{ path = \"libs/libw\" }, { path = \"libs/mid\" } } }\n"}});
+        fs::create_directories(ws / "libs");
+        sh(ws / "libs", {"git", "clone", "-q", (tmp.path / "libw").string(), "libw"});
+        std::string head;
+        sh(ws / "libs/libw", {"git", "rev-parse", "HEAD"}, &head);
+        REQUIRE(std::string(kiln::util::trim(head)) != libw7);
+        write_tree(ws / "libs/mid", mid_workspace("mid", (tmp.path / "libw").string(), libw7));
+        auto r = run_kiln(ws, build({"app"}));
+        INFO(r.out);
+        REQUIRE(r.code == 0);
+        CHECK(run_bin(ws, "app") == 9);
+        CHECK(r.out.find("workspace 'libw' is included at") != std::string::npos);
+        CHECK(r.out.find("and at " + libw7.substr(0, 12)) != std::string::npos);
+    }
+}
+
+TEST_CASE("KW.15 a dependency entry names a declared dependency holding a workspace of its name") {
+    TempDir tmp;
+    const std::string up = (tmp.path / "up").string();
+    auto c7 = commit_lib(tmp.path / "up", 7);
+    auto libw = commit_tree(tmp.path / "libw", lib_workspace(up, c7));
+    const std::string git = (tmp.path / "libw").string();
+    auto attempt = [&](const std::string& name, const std::string& workspace_file) {
+        auto ws = tmp.path / name;
+        write_tree(ws, consumer());
+        write_tree(ws, {{"kiln.workspace.cluau", workspace_file}});
+        return run_kiln(ws, build({"app"}));
+    };
+    auto undeclared = attempt("undeclared", "workspace \"c\" { workspaces = { { dependency = \"libw\" } } }\n");
+    CHECK(undeclared.code != 0);
+    CHECK(undeclared.out.find("workspaces: dependency 'libw' isn't declared there") != std::string::npos);
+    auto renamed = attempt("renamed", "workspace \"c\" { workspaces = { { dependency = \"other\" } } }\n" +
+                                          dependency_decl("other", git, libw));
+    INFO(renamed.out);
+    CHECK(renamed.code != 0);
+    CHECK(renamed.out.find("dependency 'other' holds workspace 'libw'") != std::string::npos);
+    auto both = attempt("both", "workspace \"c\" { workspaces = { { path = \"x\", dependency = \"libw\" } } }\n" +
+                                    dependency_decl("libw", git, libw));
+    CHECK(both.code != 0);
+    CHECK(both.out.find("names a path or a dependency, not both") != std::string::npos);
+    auto neither = attempt("neither", "workspace \"c\" { workspaces = { { layer = \"x\" } } }\n");
+    CHECK(neither.code != 0);
+    CHECK(neither.out.find("names a path or a dependency, not neither") != std::string::npos);
 }

@@ -744,23 +744,19 @@ Result<BuildOutcome> run_build(const BuildOptions& opts, console::Renderer& rend
             return Result<BuildOutcome>::fail(found.error);
         root = *found;
     }
-    auto ws = load_workspace(root);
+    // Declared dependencies are fetched and linked before anything evaluates
+    // a manifest that globs into them, and a workspace included from one is
+    // read once it is there.
+    std::vector<std::string> dep_warnings;
+    deps::SyncOptions so;
+    so.overrides = opts.dependencies;
+    so.note = [&](const std::string& line) { renderer.note(line); };
+    deps::SyncResult synced;
+    auto ws = deps::load_synced(root, so, &synced);
     if (!ws.ok())
         return Result<BuildOutcome>::fail(ws.error);
     apply_tool_overrides(*ws, opts.tools);
-
-    // Declared dependencies are fetched and linked before anything evaluates
-    // a manifest that globs into them.
-    std::vector<std::string> dep_warnings;
-    {
-        deps::SyncOptions so;
-        so.overrides = opts.dependencies;
-        so.note = [&](const std::string& line) { renderer.note(line); };
-        auto synced = deps::sync(*ws, so);
-        if (!synced.ok())
-            return Result<BuildOutcome>::fail(synced.error);
-        dep_warnings = std::move(synced->warnings);
-    }
+    dep_warnings = std::move(synced.warnings);
 
     std::vector<TargetSpec> specs;
     if (opts.target_specs.empty()) {

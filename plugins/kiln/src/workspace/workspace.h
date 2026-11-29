@@ -41,6 +41,11 @@ struct Workspace {
     // Composition notes for the build to show (a dependency pinned at two
     // commits, ...).
     std::vector<std::string> warnings;
+    // `{ dependency = ... }` entries: whether any was met (a fetch can change
+    // what the workspace holds, so it is loaded again after one), and those
+    // whose tree isn't linked yet, left out until it is.
+    bool dependency_workspaces = false;
+    std::vector<std::string> pending_workspaces;
 };
 
 // A manifest role is `<stem>.cluau`, translated before it is evaluated. The file

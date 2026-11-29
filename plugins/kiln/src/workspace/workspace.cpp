@@ -1,6 +1,7 @@
 #include "workspace/workspace.h"
 
 #include <algorithm>
+#include <deque>
 #include <set>
 
 #include "core/util.h"
@@ -200,7 +201,7 @@ Result<Workspace> load_workspace(const fs::path& root) {
             const std::string name = e.path().filename().generic_string();
             if (!e.is_regular_file(ec) || name.find(".target.") == std::string::npos)
                 continue;
-            std::string rel_name = util::norm(fs::relative(e.path(), ws.root).generic_string());
+            std::string rel_name = util::norm(e.path().lexically_normal().lexically_relative(ws.root).generic_string());
             if (e.path().extension() == ".luau")
                 return Result<void>::fail(luau::cluau_only_error(rel_name));
             if (e.path().extension() == ".cluau")
@@ -214,7 +215,7 @@ Result<Workspace> load_workspace(const fs::path& root) {
             if (!tres->decls.target)
                 return Result<void>::fail(f.generic_string() + ": missing `target` declaration");
             auto t = *tres->decls.target;
-            std::string rel = util::norm(fs::relative(f, ws.root).generic_string());
+            std::string rel = util::norm(f.lexically_normal().lexically_relative(ws.root).generic_string());
             if (ws.targets.count(t.name))
                 return Result<void>::fail("duplicate target '" + t.name + "' (" + rel + " vs " +
                                           ws.target_files[t.name] + ")");
@@ -235,45 +236,148 @@ Result<Workspace> load_workspace(const fs::path& root) {
     // goes with it.
     std::set<std::string> wrapper_held;
     std::set<std::string> included_deps;
-    for (auto& inc : includes) {
-        const std::string base = util::norm(inc.path);
-        if (base.empty() || base == "." || base[0] == '/' || base == ".." || util::starts_with(base, "../"))
-            return Result<Workspace>::fail("workspaces: '" + inc.path +
-                                           "' must be a folder inside the workspace");
-        // Inside the workspace once links are resolved, too: a link to a
-        // folder outside would read sources the workspace doesn't hold.
-        auto inside = [&](const fs::path& p, std::string* real_out) {
-            std::error_code cec;
-            const fs::path real_root = fs::weakly_canonical(ws.root, cec);
-            const fs::path real = fs::weakly_canonical(p, cec);
-            *real_out = real.generic_string();
-            const std::string rel = cec ? std::string() : util::norm(real.lexically_relative(real_root).generic_string());
-            return !(cec || rel.empty() || rel == "." || rel == ".." || util::starts_with(rel, "../"));
-        };
-        if (std::string real; !inside(ws.root / base, &real))
-            return Result<Workspace>::fail("workspaces: '" + inc.path + "' leads outside the workspace (" + real + ")");
+    // `p` inside `root` once links are resolved: a link to a folder outside
+    // would read sources the workspace doesn't hold.
+    auto inside = [](const fs::path& root, const fs::path& p, std::string* real_out) {
+        std::error_code cec;
+        const fs::path real_root = fs::weakly_canonical(root, cec);
+        const fs::path real = fs::weakly_canonical(p, cec);
+        *real_out = real.generic_string();
+        const std::string rel = cec ? std::string() : util::norm(real.lexically_relative(real_root).generic_string());
+        return !(cec || rel.empty() || rel == "." || rel == ".." || util::starts_with(rel, "../"));
+    };
+    // A dependency an included workspace brings: fetched into this workspace's
+    // store unless one of that name is already declared (the first declaration
+    // wins; a different pin is a warning).
+    auto add_dependency = [&](const DependencyConfig& d) {
+        auto same = std::find_if(ws.config.dependencies.begin(), ws.config.dependencies.end(),
+                                 [&](const DependencyConfig& c) { return c.name == d.name; });
+        if (same != ws.config.dependencies.end()) {
+            if (same->commit != d.commit || same->git != d.git)
+                ws.warnings.push_back("dependency '" + d.name + "' is pinned at " + same->commit.substr(0, 12) + " (" +
+                                      same->site + ") and at " + d.commit.substr(0, 12) + " (" + d.site +
+                                      "); the first is used");
+            return false;
+        }
+        ws.config.dependencies.push_back(d);
+        return true;
+    };
+    // The commit a folder's own git checkout is at, or "" (not a checkout of
+    // its own, or no git).
+    auto folder_commit = [&](const std::string& base) -> std::string {
+        std::error_code gec;
+        if (!fs::exists(ws.root / base / ".git", gec))
+            return "";
+        std::string out;
+        if (util::run_process({"git", "-C", (ws.root / base).string(), "rev-parse", "HEAD"}, ws.root, &out) != 0)
+            return "";
+        return std::string(util::trim(out));
+    };
+
+    // Entries are taken breadth first: every entry of a workspace before any
+    // entry the workspaces they include bring, so the consumer's own come
+    // first. A later entry naming a workspace already included gives way.
+    struct Entry {
+        luau::PluginRootDecl decl;
+        std::string from;                   // the listing workspace's folder ("" = this one)
+        std::string from_file;              // its workspace file, for messages
+        std::vector<DependencyConfig> deps; // the dependencies that file declares
+        bool nested = false;
+        std::string layer;                  // a nested entry joins its includer's layer
+        int layer_index = 0;
+    };
+    struct Seen {
+        std::string base, commit, site;
+        bool folder = false;
+    };
+    std::map<std::string, Seen> seen;
+    std::deque<Entry> queue;
+    for (auto& inc : includes)
+        queue.push_back({inc, "", ws.workspace_file, ws.config.dependencies, false, "", 0});
+    // A nested entry for a workspace already included is skipped; both pins
+    // known and different is a warning.
+    auto gives_way = [&](const std::string& name, const std::string& commit, const std::string& site) {
+        auto it = seen.find(name);
+        if (it == seen.end())
+            return false;
+        const std::string first = it->second.folder ? folder_commit(it->second.base) : it->second.commit;
+        if (!commit.empty() && !first.empty() && commit != first)
+            ws.warnings.push_back("workspace '" + name + "' is included at " + first.substr(0, 12) + " (" +
+                                  it->second.site + ") and at " + commit.substr(0, 12) + " (" + site +
+                                  "); the first is used");
+        return true;
+    };
+
+    while (!queue.empty()) {
+        Entry e = std::move(queue.front());
+        queue.pop_front();
+        const auto& inc = e.decl;
+        std::string base, name, commit, site;
+        const bool from_dependency = !inc.dependency.empty();
+        if (from_dependency) {
+            auto dep = std::find_if(e.deps.begin(), e.deps.end(),
+                                    [&](const DependencyConfig& c) { return c.name == inc.dependency; });
+            if (dep == e.deps.end())
+                return Result<Workspace>::fail(e.from_file + ": workspaces: dependency '" + inc.dependency +
+                                               "' isn't declared there (dependency \"" + inc.dependency +
+                                               "\" { git = \"...\", commit = \"...\" })");
+            name = dep->name;
+            commit = dep->commit;
+            site = dep->site;
+            base = ".kiln/deps/" + name;
+            ws.dependency_workspaces = true;
+            if (e.nested && gives_way(name, commit, site))
+                continue;
+            if (e.nested)
+                add_dependency(*dep);
+            if (!fs::exists(ws.root / base, ec)) {
+                // Not fetched yet: a build fetches it and loads the workspace again.
+                ws.pending_workspaces.push_back(name);
+                continue;
+            }
+        } else {
+            const std::string rel = util::norm(inc.path);
+            if (rel.empty() || rel == "." || rel[0] == '/' || rel == ".." || util::starts_with(rel, "../"))
+                return Result<Workspace>::fail((e.nested ? e.from_file + ": " : std::string()) + "workspaces: '" +
+                                               inc.path + "' must be a folder inside " +
+                                               (e.nested ? "its workspace" : "the workspace"));
+            base = e.from.empty() ? rel : util::norm(e.from + "/" + rel);
+            std::string real;
+            if (!inside(ws.root / e.from, ws.root / base, &real))
+                return Result<Workspace>::fail((e.nested ? e.from_file + ": " : std::string()) + "workspaces: '" +
+                                               inc.path + "' leads outside " +
+                                               (e.nested ? "its workspace" : "the workspace") + " (" + real + ")");
+            site = base;
+        }
         auto inc_file = find_manifest(ws.root / base, "kiln.workspace", ws.root);
         if (!inc_file.ok())
             return Result<Workspace>::fail(inc_file.error);
         if (inc_file->empty())
-            return Result<Workspace>::fail("workspaces: " + base + " holds no kiln.workspace.cluau" +
-                                           " (a git submodule not checked out?)");
-        int layer_index = 0;
-        if (ws.layered) {
-            if (inc.layer.empty())
-                return Result<Workspace>::fail("workspaces: '" + base +
-                                               "' needs a layer (the plugin roots declare layers)");
-            int found = -1;
-            for (size_t ri = 0; ri < roots.size(); ++ri)
-                if (roots[ri].layer == inc.layer)
-                    found = static_cast<int>(ri);
-            if (found < 0)
+            return Result<Workspace>::fail(
+                from_dependency ? "workspaces: dependency '" + name + "' holds no kiln.workspace.cluau"
+                                : "workspaces: " + base + " holds no kiln.workspace.cluau" +
+                                      " (a git submodule not checked out?)");
+        std::string layer = e.layer;
+        int layer_index = e.layer_index;
+        if (!e.nested) {
+            layer = inc.layer;
+            layer_index = 0;
+            if (ws.layered) {
+                if (inc.layer.empty())
+                    return Result<Workspace>::fail("workspaces: '" + base +
+                                                   "' needs a layer (the plugin roots declare layers)");
+                int found = -1;
+                for (size_t ri = 0; ri < roots.size(); ++ri)
+                    if (roots[ri].layer == inc.layer)
+                        found = static_cast<int>(ri);
+                if (found < 0)
+                    return Result<Workspace>::fail("workspaces: '" + base + "' names layer '" + inc.layer +
+                                                   "', which no plugin root declares");
+                layer_index = found;
+            } else if (!inc.layer.empty()) {
                 return Result<Workspace>::fail("workspaces: '" + base + "' names layer '" + inc.layer +
-                                               "', which no plugin root declares");
-            layer_index = found;
-        } else if (!inc.layer.empty()) {
-            return Result<Workspace>::fail("workspaces: '" + base + "' names layer '" + inc.layer +
-                                           "', but the plugin roots declare no layers");
+                                               "', but the plugin roots declare no layers");
+            }
         }
 
         luau::ManifestEnvOptions iopts;
@@ -284,20 +388,32 @@ Result<Workspace> load_workspace(const fs::path& root) {
         auto ires = luau::evaluate_file(ws.root / base / *inc_file, iopts);
         if (!ires.ok())
             return Result<Workspace>::fail(base + "/" + *inc_file + ": " + ires.error);
+        const std::string inc_file_rel = base + "/" + *inc_file;
+        const std::string ws_name = ires->decls.workspace ? ires->decls.workspace->name : "";
+        if (from_dependency && ws_name != name)
+            return Result<Workspace>::fail(e.from_file + ": workspaces: dependency '" + name + "' holds workspace '" +
+                                           ws_name + "'; a dependency is included only by its workspace's name");
+        if (!from_dependency) {
+            name = ws_name;
+            if (e.nested && !name.empty() && gives_way(name, folder_commit(base), site))
+                continue;
+        }
+        if (!name.empty() && !seen.count(name))
+            seen[name] = {base, from_dependency ? commit : "", site, !from_dependency};
+
         std::vector<PluginRoot> inc_roots = {{"plugins", ""}};
+        std::vector<luau::PluginRootDecl> nested;
         if (ires->decls.workspace) {
             auto& iw = *ires->decls.workspace;
-            if (!iw.workspaces.empty())
-                return Result<Workspace>::fail(base + "/" + *inc_file +
-                                               ": an included workspace can't include workspaces of its own");
+            nested = iw.workspaces;
             if (iw.plugin_roots_declared) {
                 inc_roots.clear();
                 for (auto& pr : iw.plugin_roots) {
                     const std::string path = util::norm(pr.path);
                     std::string real;
                     if (path.empty() || path[0] == '/' || path == ".." || util::starts_with(path, "../") ||
-                        (fs::exists(ws.root / base / path) && !inside(ws.root / base / path, &real)))
-                        return Result<Workspace>::fail(base + "/" + *inc_file +
+                        (fs::exists(ws.root / base / path) && !inside(ws.root / base, ws.root / base / path, &real)))
+                        return Result<Workspace>::fail(inc_file_rel +
                                                        ": plugin_roots: root path must be relative to its "
                                                        "workspace and inside it: '" + pr.path + "'");
                     inc_roots.push_back({path, pr.layer});
@@ -310,7 +426,8 @@ Result<Workspace> load_workspace(const fs::path& root) {
         // dependencies (one named like a `dependency`) gives way to any other
         // plugin of that name, the first such wrapper included; a real plugin
         // arriving later replaces an earlier workspace's wrapper. Any other
-        // duplicate is an error.
+        // duplicate is an error. Paths stay under the folder as written (a
+        // dependency's is a link into the store).
         std::set<std::string> own_deps;
         for (auto& d : ires->decls.dependencies)
             own_deps.insert(d.name);
@@ -324,70 +441,78 @@ Result<Workspace> load_workspace(const fs::path& root) {
                     return Result<Workspace>::fail(manifest.error);
                 if (manifest->empty())
                     continue;
-                std::string name = d.filename().generic_string();
-                std::string manifest_rel = util::norm(fs::relative(d / *manifest, ws.root).generic_string());
-                const bool wrapper = own_deps.count(name) > 0;
-                auto have = ws.plugin_manifest_paths.find(name);
+                std::string name_p = d.filename().generic_string();
+                std::string manifest_rel = util::norm((d / *manifest).lexically_normal().lexically_relative(ws.root).generic_string());
+                const bool wrapper = own_deps.count(name_p) > 0;
+                auto have = ws.plugin_manifest_paths.find(name_p);
                 if (have != ws.plugin_manifest_paths.end()) {
-                    if (!ws.plugin_origin.count(name) || wrapper) {
-                        ws.replaced_plugins[name] = manifest_rel;
+                    if (!ws.plugin_origin.count(name_p) || wrapper) {
+                        ws.replaced_plugins[name_p] = manifest_rel;
                         continue;
                     }
-                    if (!wrapper_held.count(name))
-                        return Result<Workspace>::fail("duplicate plugin '" + name + "' (" + have->second +
+                    if (!wrapper_held.count(name_p))
+                        return Result<Workspace>::fail("duplicate plugin '" + name_p + "' (" + have->second +
                                                        " vs " + manifest_rel + ")");
                     // An earlier workspace's wrapper gives way to this plugin,
                     // and the dependency it wrapped isn't fetched.
-                    ws.replaced_plugins[name] = have->second;
+                    ws.replaced_plugins[name_p] = have->second;
                     have->second = manifest_rel;
-                    ws.plugin_layer[name] = inc.layer;
-                    ws.plugin_layer_index[name] = layer_index;
-                    ws.plugin_origin[name] = base;
-                    wrapper_held.erase(name);
-                    if (included_deps.erase(name)) {
+                    ws.plugin_layer[name_p] = layer;
+                    ws.plugin_layer_index[name_p] = layer_index;
+                    ws.plugin_origin[name_p] = base;
+                    wrapper_held.erase(name_p);
+                    if (included_deps.erase(name_p)) {
                         auto& deps = ws.config.dependencies;
                         deps.erase(std::remove_if(deps.begin(), deps.end(),
-                                                  [&](const DependencyConfig& c) { return c.name == name; }),
+                                                  [&](const DependencyConfig& c) { return c.name == name_p; }),
                                    deps.end());
                     }
                     continue;
                 }
-                ws.plugin_manifest_paths[name] = manifest_rel;
-                ws.plugins.push_back(name);
-                ws.plugin_layer[name] = inc.layer;
-                ws.plugin_layer_index[name] = layer_index;
-                ws.plugin_origin[name] = base;
+                ws.plugin_manifest_paths[name_p] = manifest_rel;
+                ws.plugins.push_back(name_p);
+                ws.plugin_layer[name_p] = layer;
+                ws.plugin_layer_index[name_p] = layer_index;
+                ws.plugin_origin[name_p] = base;
                 if (wrapper)
-                    wrapper_held.insert(name);
+                    wrapper_held.insert(name_p);
             }
         }
 
         // Its dependencies: fetched into this workspace's store when its own
         // wrapper plugin of that name is the one used. The consumer's own
-        // declaration of a name wins (a different pin is a warning).
+        // declaration of a name wins (a different pin is a warning). One its
+        // own `workspaces` entry names is the entry's: fetched only if that
+        // workspace is included.
+        std::set<std::string> entry_deps;
+        for (auto& n : nested)
+            if (!n.dependency.empty())
+                entry_deps.insert(n.dependency);
+        std::vector<DependencyConfig> declared;
         for (auto& d : ires->decls.dependencies) {
             if (d.git.empty() || d.commit.empty())
                 return Result<Workspace>::fail(d.file + ": dependency '" + d.name +
                                                "' needs its table: dependency \"" + d.name +
                                                "\" { git = \"...\", commit = \"...\" }");
+            declared.push_back({d.name, d.git, d.commit, d.file});
+            if (entry_deps.count(d.name))
+                continue;
             auto same = std::find_if(ws.config.dependencies.begin(), ws.config.dependencies.end(),
                                      [&](const DependencyConfig& c) { return c.name == d.name; });
-            if (same != ws.config.dependencies.end()) {
-                if (same->commit != d.commit || same->git != d.git)
-                    ws.warnings.push_back("dependency '" + d.name + "' is pinned at " + same->commit.substr(0, 12) +
-                                          " (" + same->site + ") and at " + d.commit.substr(0, 12) + " (" + d.file +
-                                          "); the first is used");
-                continue;
+            if (same == ws.config.dependencies.end()) {
+                auto owner = ws.plugin_origin.find(d.name);
+                if (ws.plugin_manifest_paths.count(d.name) && (owner == ws.plugin_origin.end() || owner->second != base))
+                    continue; // another plugin of that name stands in for it
             }
-            auto owner = ws.plugin_origin.find(d.name);
-            if (ws.plugin_manifest_paths.count(d.name) && (owner == ws.plugin_origin.end() || owner->second != base))
-                continue; // another plugin of that name stands in for it
-            ws.config.dependencies.push_back({d.name, d.git, d.commit, d.file});
-            included_deps.insert(d.name);
+            if (add_dependency(declared.back()))
+                included_deps.insert(d.name);
         }
 
         if (auto r = load_targets(base); !r.ok())
             return Result<Workspace>::fail(r.error);
+
+        for (auto& n : nested)
+            queue.push_back({n, base, inc_file_rel, declared, true, layer, layer_index});
     }
     std::sort(ws.plugins.begin(), ws.plugins.end());
 

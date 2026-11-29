@@ -319,7 +319,10 @@ helpers, and its dependencies are fetched into your store. Where you already hav
 plugin of the same name (your own Luau, say), yours is used instead of the library's
 copy, so there's one of each. The same goes for two libraries you include where one
 depends on the other: the dependent library's wrapper gives way to the other library's
-own plugin. Your own settings for its code go in an `extend`
+own plugin. A library's workspace can include the libraries it builds on in turn, from a
+folder or from a dependency (`workspaces = { { dependency = "hearth" } }`), and each
+workspace is included once: where you include a library yourself, yours is the one used.
+Your own settings for its code go in an `extend`
 declaration in one of your plugin manifests, which adds to a module without changing the
 library's manifest:
 

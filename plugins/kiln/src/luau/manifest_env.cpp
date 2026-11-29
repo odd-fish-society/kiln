@@ -1056,6 +1056,10 @@ int decl_workspace(lua_State* L) {
     if (st->decls.workspace)
         luaL_error(L, "workspace declared twice");
     WorkspaceDecl w;
+    // `workspace "name" { ... }`: the name a workspace including this one
+    // knows it by (spec §6.10).
+    if (lua_type(L, 1) == LUA_TSTRING)
+        w.name = lua_tostring(L, 1);
     st->decls.workspace = std::move(w);
     lua_newuserdatatagged(L, 1, 1);
     lua_getfield(L, LUA_REGISTRYINDEX, "kiln_workspace_mt");
@@ -1118,7 +1122,8 @@ int spec_workspace(lua_State* L) {
         luaL_error(L, "internal: workspace spec without declaration");
     auto& w = *st->decls.workspace;
     bool present = false;
-    w.name = get_string_field(L, 2, "name", false, present);
+    if (std::string name = get_string_field(L, 2, "name", false, present); present)
+        w.name = name;
     w.strict_globs = get_bool_field(L, 2, "strict_globs", false);
     w.share_store = get_bool_field(L, 2, "share_store", true);
     w.cpp_std = get_string_field(L, 2, "cpp_std", false, present);
@@ -1195,7 +1200,8 @@ int spec_workspace(lua_State* L) {
     }
     lua_pop(L, 1);
 
-    // workspaces: ordered list of { path = "...", layer = "..." } (spec §6.10).
+    // workspaces: ordered list of { path = "...", layer = "..." } or
+    // { dependency = "...", layer = "..." } (spec §6.10).
     lua_getfield(L, 2, "workspaces");
     if (!lua_isnil(L, -1)) {
         if (!lua_istable(L, -1))
@@ -1204,11 +1210,18 @@ int spec_workspace(lua_State* L) {
         for (int i = 1; i <= n; ++i) {
             lua_rawgeti(L, -1, i);
             if (!lua_istable(L, -1))
-                luaL_error(L, "workspaces entries must be tables { path = \"...\", layer = \"...\" }");
-            validate_fields(L, -1, st, {"path", "layer"}, {});
+                luaL_error(L, "workspaces entries must be tables { path = \"...\", layer = \"...\" } or "
+                              "{ dependency = \"...\", layer = \"...\" }");
+            validate_fields(L, -1, st, {"path", "dependency", "layer"}, {});
             PluginRootDecl inc;
             bool present = false;
-            inc.path = get_string_field(L, -1, "path", true, present);
+            inc.path = get_string_field(L, -1, "path", false, present);
+            const bool has_path = present;
+            inc.dependency = get_string_field(L, -1, "dependency", false, present);
+            const bool has_dependency = present;
+            if (has_path == has_dependency)
+                luaL_error(L, "%s: a workspaces entry names a path or a dependency, not %s", call_site(L, st).c_str(),
+                           has_path ? "both" : "neither");
             inc.layer = get_string_field(L, -1, "layer", false, present);
             w.workspaces.push_back(std::move(inc));
             lua_pop(L, 1);

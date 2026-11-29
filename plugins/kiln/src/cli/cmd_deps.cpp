@@ -24,15 +24,21 @@ Result<Workspace> load(const fs::path& root_in) {
 
 Result<int> cmd_fetch(const fs::path& root,
                       const std::vector<std::pair<std::string, std::string>>& overrides) {
-    auto ws = load(root);
-    if (!ws.ok())
-        return Result<int>::fail(ws.error);
+    fs::path at = root;
+    if (at.empty()) {
+        auto found = find_workspace_root(fs::current_path());
+        if (!found.ok())
+            return Result<int>::fail(found.error);
+        at = *found;
+    }
     deps::SyncOptions so;
     so.overrides = overrides;
     so.note = [](const std::string& line) { std::printf("%s\n", line.c_str()); };
-    auto r = deps::sync(*ws, so);
-    if (!r.ok())
-        return Result<int>::fail(r.error);
+    deps::SyncResult synced;
+    auto ws = deps::load_synced(at, so, &synced);
+    if (!ws.ok())
+        return Result<int>::fail(ws.error);
+    auto* r = &synced;
     if (ws->config.dependencies.empty()) {
         std::printf("kiln.workspace.cluau declares no dependencies\n");
         return Result<int>::success(0);

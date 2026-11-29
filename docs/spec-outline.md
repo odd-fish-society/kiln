@@ -965,9 +965,12 @@ workspace "game" {
 ```
 
 Each entry names a folder inside the workspace holding a `kiln.workspace.cluau` (a
-library's own repository, usually a git submodule). The folder must stay inside the
-workspace with links resolved, and so must its own `plugin_roots`; its workspace file is
-an input of its plugins' expansions. Kiln reads that file for its plugin
+library's own repository, usually a git submodule), or, as `{ dependency = "name" }`, a
+dependency the same workspace file declares (§6.9): the workspace in that dependency's
+tree, at `.kiln/deps/<name>`, which must be named like the dependency (`workspace
+"name"`). A folder must stay inside the workspace with links resolved, and so must an
+included workspace's own `plugin_roots`; its workspace file is an input of its plugins'
+expansions. Kiln reads that file for its plugin
 roots and its dependencies and ignores the rest of it: the consumer's pools, tools,
 configs and settings apply to everything. Commands run inside the included folder still
 build it on its own, as its own workspace.
@@ -989,8 +992,25 @@ build it on its own, as its own workspace.
   store and linked at the consumer's `.kiln/deps/<name>` when its own wrapper plugin of
   that name is the one used. When the consumer, or another plugin of that name, stands
   in, it isn't fetched. A dependency the consumer also declares uses the consumer's pin;
-  a different repository or commit is a warning naming both declarations. An included
-  workspace can't include workspaces of its own.
+  a different repository or commit is a warning naming both declarations; among included
+  workspaces, the first declaration in the order below wins.
+- **Nesting.** An included workspace's own `workspaces` entries are included too,
+  breadth first: every entry of one workspace before any entry the workspaces it
+  includes bring, so all of the consumer's own come first. A nested entry joins the layer
+  of the entry that brought its workspace in (its own `layer` names a layer of its own
+  workspace, used when that one builds alone), and a nested folder is relative to its own
+  workspace's folder and must stay inside it.
+- **One workspace per name.** A nested entry for a workspace already included (by its
+  `workspace "name"`; a dependency entry's is its dependency's) is skipped, and its
+  dependency isn't fetched, so the consumer's own include of a library is the one used
+  whatever the order of the list. When both pins are known (a dependency's commit, a
+  folder that is a git checkout of its own) and differ, a warning names both; the first
+  is used. Two of the consumer's own entries for one workspace are an error through their
+  duplicate plugins.
+- **Fetching.** A dependency entry whose tree isn't linked yet waits: `kiln build` and
+  `kiln fetch` load the workspace, fetch, and load it again until its dependencies stop
+  changing (a fetched workspace can bring more, and a new pin can change what it
+  declares). Other commands use what is linked.
 - **Extensions.** A consumer's plugin manifest may append to a module (or c_library) of
   another plugin:
 
@@ -1024,7 +1044,10 @@ helper of the same path as the consumer's, a consumer's plugin standing in for a
 included one (and its dependency not fetched), duplicate plugins and targets, a missing
 or outside folder, a dependency pinned differently by the consumer, a wrapper giving
 way to another included workspace's plugin in either order and two wrappers of one
-dependency, extensions (two of
+dependency, a dependency's workspace joining and building alone, a nested folder and a
+nested dependency entry in the layer of the entry that brought them, the consumer's include
+winning in either order, two nested includes of one workspace and a checkout at another
+commit (the pin warnings), an undeclared or misnamed dependency entry, extensions (two of
 them, one removed, a missing module or plugin, a bad name), layers, `kiln check`'s
 scope, two variants' precompiled headers, an extension keeping the default include and a
 c_library's private define private, a module keeping its own default include, an
