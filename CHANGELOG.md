@@ -4,6 +4,10 @@ Each release is an annotated tag (`v0.x.0`, or `v0.x.y` for a release of
 fixes only) whose message is the entry below. Versions before 1.0 may change
 the manifest API; every entry says whether existing manifests need to change.
 
+## 0.5.1 (unreleased)
+
+- Kiln's suite uses hamr 0.2.1.
+
 ## 0.5.0
 
 Composing workspaces, and a CMake configure as a task. Existing manifests don't need to
