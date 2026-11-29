@@ -20,9 +20,9 @@ change, unless the workspace file or a target file reads `config`, which is now 
 - `cmake_configure = { source, options, outputs }` on a module or c_library runs a CMake
   configure of a copy of `source` and puts the files it names on the library's public
   include path. CMake runs with downloads and package registries off, its home inside
-  `.kiln/`, the workspace's compilers and none of the caller's CMake, compiler or package
-  lookup variables; it reruns when an option or a file it read changes. An output
-  holding the checkout's absolute path is an error.
+  `.kiln/`, the workspace's compilers and none of the caller's CMake, compiler,
+  pkg-config or git variables; it reruns when an option or a file it read changes. An
+  output holding the checkout's absolute path is an error.
 - A module depending on a plugin its own plugin doesn't list now says so, instead of an
   internal error.
 - `.kiln/` holds a `.gitignore` of its own, so a repository needs no ignore line for it.
