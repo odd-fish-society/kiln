@@ -1009,7 +1009,18 @@ A consumer's plugin of the same name replaces an included one rather than being 
 error, because that is how one copy of a shared library is used: a project that already
 builds Luau keeps its own and the included workspace's wrapper and its dependency step
 aside. Any other duplicate is an error, since two plugins of one name can't both be
-linked. The consumer's settings go into `extend` declarations, which only append: a
+linked.
+
+From 0.5.1 an included workspace's wrapper of one of its own dependencies also gives way
+to another included workspace's plugin of that name. Libraries depend on each other: a
+math library's suite uses a test library's header, so its workspace wraps the test
+library as a dependency, and a project including both workspaces would otherwise get the
+wrapper and the test library's own plugin as a duplicate. The wrapper only stands in for
+a library that isn't there, so the real plugin wins whichever is listed first, and two
+wrappers of one dependency share the first one's pin, the other pin a warning like a
+consumer's. Two real plugins of one name stay an error.
+
+The consumer's settings go into `extend` declarations, which only append: a
 library's own flags and defines stay what its CI tested, and a consumer can't silently
 take one away.
 

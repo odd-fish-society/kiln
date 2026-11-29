@@ -6,6 +6,11 @@ the manifest API; every entry says whether existing manifests need to change.
 
 ## 0.5.1 (unreleased)
 
+- An included workspace's wrapper of one of its own dependencies (a plugin named like
+  its `dependency`) gives way to another included workspace's plugin of that name, in
+  either order, and isn't fetched; two included wrappers of one dependency use the first
+  one's pin, the other pin a warning. Before, both were a duplicate plugin error, so a
+  project couldn't include two libraries when one depended on the other.
 - Kiln's suite uses hamr 0.2.1.
 
 ## 0.5.0

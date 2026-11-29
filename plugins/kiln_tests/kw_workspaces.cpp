@@ -1,7 +1,8 @@
 // KW: composing workspaces (spec §6.10): a workspace inside another builds as
 // part of it - its plugins and targets join, its helpers stay its own, a
-// consumer's plugin of the same name stands in for its own, and `extend`
-// appends the consumer's settings to its modules.
+// consumer's plugin of the same name stands in for its own, a dependency's
+// wrapper gives way to any other plugin of its name, and `extend` appends the
+// consumer's settings to its modules.
 #include "hamr/test.h"
 
 #include "core/util.h"
@@ -149,11 +150,12 @@ TEST_CASE("KW.3 duplicates between included workspaces, and bad includes, are er
                          "{ path = \"libs/again\" } } }\n"}});
         write_tree(ws / "libs/libw", lib);
         write_tree(ws / "libs/again", lib);
+        // Two wrappers of `lib` are no duplicate (KW.11); two `libw` plugins are.
         auto r = run_kiln(ws, build({"app"}));
         CHECK(r.code != 0);
-        CHECK(r.out.find("duplicate plugin 'lib'") != std::string::npos);
-        CHECK(r.out.find("libs/libw/plugins/lib/plugin.build.cluau") != std::string::npos);
-        CHECK(r.out.find("libs/again/plugins/lib/plugin.build.cluau") != std::string::npos);
+        CHECK(r.out.find("duplicate plugin 'libw'") != std::string::npos);
+        CHECK(r.out.find("libs/libw/plugins/libw/plugin.build.cluau") != std::string::npos);
+        CHECK(r.out.find("libs/again/plugins/libw/plugin.build.cluau") != std::string::npos);
     }
     {
         auto ws = tmp.path / "target";
@@ -455,5 +457,60 @@ TEST_CASE("KW.10 an included folder or plugin root leading outside is refused, a
         INFO(r.out);
         CHECK(r.code != 0);
         CHECK(r.out.find("'dep:lib' names dependency 'lib'") != std::string::npos);
+    }
+}
+
+TEST_CASE("KW.11 an included wrapper of a dependency gives way to another included workspace's plugin of "
+          "that name, in either order, and two wrappers share the first one's pin") {
+    TempDir tmp;
+    auto c7 = commit_lib(tmp.path / "up", 7);
+    auto c9 = commit_lib(tmp.path / "up", 9);
+    // A workspace holding the real `lib` (returning 5) and depending on nothing.
+    const std::map<std::string, std::string> real = {
+        {"kiln.workspace.cluau", "workspace \"libr\" { strict_globs = true }\n"},
+        {"plugins/lib/plugin.build.cluau",
+         "plugin \"lib\" {}\nc_library \"lib\" { sources = { \"lib.c\" }, public_includes = { \"inc\" } }\n"},
+        {"plugins/lib/lib.c", "int lib_value(void) { return 5; }\n"},
+        {"plugins/lib/inc/lib.h", "int lib_value(void);\n"},
+    };
+    const std::string up = (tmp.path / "up").string();
+    for (const bool real_first : {true, false}) {
+        CAPTURE(real_first);
+        auto ws = tmp.path / (real_first ? "real-first" : "wrapper-first");
+        write_tree(ws, consumer());
+        const std::string order = real_first ? "{ path = \"libs/libr\" }, { path = \"libs/libw\" }"
+                                             : "{ path = \"libs/libw\" }, { path = \"libs/libr\" }";
+        write_tree(ws, {{"kiln.workspace.cluau", "workspace \"c\" { strict_globs = true, workspaces = { " + order +
+                                                     " } }\n"}});
+        write_tree(ws / "libs/libw", lib_workspace(up, c7));
+        write_tree(ws / "libs/libr", real);
+        auto r = run_kiln(ws, build({"app", "libw_tool"}));
+        INFO(r.out);
+        REQUIRE(r.code == 0);
+        CHECK(run_bin(ws, "app") == 5);
+        CHECK(run_bin(ws, "libw_tool") == 105);
+        CHECK(!fs::exists(ws / ".kiln/deps/lib"));
+        CHECK(r.out.find("fetching") == std::string::npos);
+    }
+    {
+        // Two wrappers of `lib` at different commits: the first is used, and
+        // the second's pin is a warning.
+        auto ws = tmp.path / "two-wrappers";
+        write_tree(ws, consumer());
+        write_tree(ws, {{"kiln.workspace.cluau",
+                         "workspace \"c\" { strict_globs = true, workspaces = { { path = \"libs/libw\" }, "
+                         "{ path = \"libs/libv\" } } }\n"}});
+        write_tree(ws / "libs/libw", lib_workspace(up, c7));
+        write_tree(ws / "libs/libv",
+                   {{"kiln.workspace.cluau", "workspace \"libv\" { strict_globs = true }\n"
+                                             "dependency \"lib\" { git = \"" + up + "\", commit = \"" + c9 + "\" }\n"},
+                    {"plugins/lib/plugin.build.cluau",
+                     "plugin \"lib\" {}\n"
+                     "c_library \"lib\" { sources = glob(\"dep:lib/src/*.c\"), public_includes = { \"dep:lib/include\" } }\n"}});
+        auto r = run_kiln(ws, build({"app"}));
+        INFO(r.out);
+        REQUIRE(r.code == 0);
+        CHECK(run_bin(ws, "app") == 7);
+        CHECK(r.out.find("dependency 'lib' is pinned at " + c7.substr(0, 12)) != std::string::npos);
     }
 }

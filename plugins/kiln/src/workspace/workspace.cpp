@@ -1,6 +1,7 @@
 #include "workspace/workspace.h"
 
 #include <algorithm>
+#include <set>
 
 #include "core/util.h"
 #include "luau/manifest_env.h"
@@ -228,6 +229,12 @@ Result<Workspace> load_workspace(const fs::path& root) {
         return Result<Workspace>::fail(r.error);
 
     // ---- composition: workspaces built as part of this one (spec §6.10) -------
+    // The plugins currently held by an included workspace's wrapper of one of
+    // its own dependencies, and the dependencies an included workspace added:
+    // a wrapper gives way to any other plugin of its name, and its dependency
+    // goes with it.
+    std::set<std::string> wrapper_held;
+    std::set<std::string> included_deps;
     for (auto& inc : includes) {
         const std::string base = util::norm(inc.path);
         if (base.empty() || base == "." || base[0] == '/' || base == ".." || util::starts_with(base, "../"))
@@ -299,7 +306,14 @@ Result<Workspace> load_workspace(const fs::path& root) {
         }
 
         // Its plugins join in the given layer. A plugin of the consumer's own
-        // with the same name replaces it; any other duplicate is an error.
+        // with the same name replaces it. A plugin wrapping one of its own
+        // dependencies (one named like a `dependency`) gives way to any other
+        // plugin of that name, the first such wrapper included; a real plugin
+        // arriving later replaces an earlier workspace's wrapper. Any other
+        // duplicate is an error.
+        std::set<std::string> own_deps;
+        for (auto& d : ires->decls.dependencies)
+            own_deps.insert(d.name);
         for (auto& r : inc_roots) {
             auto dirs = util::list_dirs(ws.root / base / r.path);
             if (!dirs.ok())
@@ -312,20 +326,39 @@ Result<Workspace> load_workspace(const fs::path& root) {
                     continue;
                 std::string name = d.filename().generic_string();
                 std::string manifest_rel = util::norm(fs::relative(d / *manifest, ws.root).generic_string());
+                const bool wrapper = own_deps.count(name) > 0;
                 auto have = ws.plugin_manifest_paths.find(name);
                 if (have != ws.plugin_manifest_paths.end()) {
-                    if (!ws.plugin_origin.count(name)) {
+                    if (!ws.plugin_origin.count(name) || wrapper) {
                         ws.replaced_plugins[name] = manifest_rel;
                         continue;
                     }
-                    return Result<Workspace>::fail("duplicate plugin '" + name + "' (" + have->second + " vs " +
-                                                   manifest_rel + ")");
+                    if (!wrapper_held.count(name))
+                        return Result<Workspace>::fail("duplicate plugin '" + name + "' (" + have->second +
+                                                       " vs " + manifest_rel + ")");
+                    // An earlier workspace's wrapper gives way to this plugin,
+                    // and the dependency it wrapped isn't fetched.
+                    ws.replaced_plugins[name] = have->second;
+                    have->second = manifest_rel;
+                    ws.plugin_layer[name] = inc.layer;
+                    ws.plugin_layer_index[name] = layer_index;
+                    ws.plugin_origin[name] = base;
+                    wrapper_held.erase(name);
+                    if (included_deps.erase(name)) {
+                        auto& deps = ws.config.dependencies;
+                        deps.erase(std::remove_if(deps.begin(), deps.end(),
+                                                  [&](const DependencyConfig& c) { return c.name == name; }),
+                                   deps.end());
+                    }
+                    continue;
                 }
                 ws.plugin_manifest_paths[name] = manifest_rel;
                 ws.plugins.push_back(name);
                 ws.plugin_layer[name] = inc.layer;
                 ws.plugin_layer_index[name] = layer_index;
                 ws.plugin_origin[name] = base;
+                if (wrapper)
+                    wrapper_held.insert(name);
             }
         }
 
@@ -350,6 +383,7 @@ Result<Workspace> load_workspace(const fs::path& root) {
             if (ws.plugin_manifest_paths.count(d.name) && (owner == ws.plugin_origin.end() || owner->second != base))
                 continue; // another plugin of that name stands in for it
             ws.config.dependencies.push_back({d.name, d.git, d.commit, d.file});
+            included_deps.insert(d.name);
         }
 
         if (auto r = load_targets(base); !r.ok())

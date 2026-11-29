@@ -979,9 +979,12 @@ build it on its own, as its own workspace.
   `require "build/x"` loads its `build/x.cluau`. Required files are still recorded by
   their workspace-relative paths, so both helpers are inputs of their own.
 - **One plugin per name.** A plugin of the consumer's own with the same name as an
-  included one is used instead of it. Any other duplicate plugin or target, between two
-  included workspaces or an included workspace and the consumer, is an error naming
-  both files.
+  included one is used instead of it. An included workspace's wrapper of one of its own
+  dependencies (a plugin with a `dependency`'s name) gives way to any other plugin of
+  that name: the consumer's, another included workspace's real one, whichever order the
+  workspaces are listed in, or an earlier included wrapper of the same dependency. Any
+  other duplicate plugin or target, between two included workspaces or an included
+  workspace and the consumer, is an error naming both files.
 - **Dependencies.** An included workspace's `dependency` is fetched into the consumer's
   store and linked at the consumer's `.kiln/deps/<name>` when its own wrapper plugin of
   that name is the one used. When the consumer, or another plugin of that name, stands
@@ -1019,7 +1022,9 @@ objects, so one module built for two targets with different settings keeps two.
 The tests (KW) cover the joined plugins, targets and dependencies with an included
 helper of the same path as the consumer's, a consumer's plugin standing in for an
 included one (and its dependency not fetched), duplicate plugins and targets, a missing
-or outside folder, a dependency pinned differently by the consumer, extensions (two of
+or outside folder, a dependency pinned differently by the consumer, a wrapper giving
+way to another included workspace's plugin in either order and two wrappers of one
+dependency, extensions (two of
 them, one removed, a missing module or plugin, a bad name), layers, `kiln check`'s
 scope, two variants' precompiled headers, an extension keeping the default include and a
 c_library's private define private, a module keeping its own default include, an
