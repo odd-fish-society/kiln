@@ -4,6 +4,23 @@ Each release is an annotated tag (`v0.x.0`, or `v0.x.y` for a release of
 fixes only) whose message is the entry below. Versions before 1.0 may change
 the manifest API; every entry says whether existing manifests need to change.
 
+## 0.6.0
+
+Libraries can include the libraries they build on. Existing manifests don't need to
+change.
+
+- An included workspace can include workspaces of its own, and a `workspaces` entry can
+  name a dependency instead of a folder (`{ dependency = "hearth" }`): the workspace in
+  that dependency's tree, which must be named like it. Each workspace is included once,
+  by its name: the consumer's own entries come first, then their workspaces' entries,
+  breadth first, and a later include of a name already included is skipped with its
+  dependency not fetched. A different pin for it (a dependency's commit, or a folder's
+  git checkout) is a warning naming both. A nested entry joins the layer of the entry
+  that brought it in.
+- `kiln build` and `kiln fetch` fetch a dependency's workspace and read it, and fetch
+  what it declares in turn.
+- `workspace "name"` now records its name; it was ignored before.
+
 ## 0.5.1
 
 A project can include two libraries' workspaces when one depends on the other. Existing
