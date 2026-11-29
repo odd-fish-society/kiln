@@ -22,8 +22,8 @@ add your own without changing Kiln.
 Releases are a single binary for Linux x86-64, with the standard rules built in:
 
 ```sh
-curl -fsSL https://github.com/odd-fish-society/kiln/releases/download/v0.6.0/kiln-v0.6.0-linux-x86_64.tar.gz | tar -xz
-./kiln-v0.6.0-linux-x86_64/bin/kiln --version
+curl -fsSL https://github.com/odd-fish-society/kiln/releases/download/v0.6.1/kiln-v0.6.1-linux-x86_64.tar.gz | tar -xz
+./kiln-v0.6.1-linux-x86_64/bin/kiln --version
 ```
 
 In a GitHub Actions workflow, the `setup-kiln` action installs a release, checks its
@@ -31,9 +31,9 @@ checksum, puts `kiln` on the `PATH` and caches your workspace's dependency store
 runs:
 
 ```yaml
-- uses: odd-fish-society/kiln/.github/actions/setup-kiln@v0.6.0
+- uses: odd-fish-society/kiln/.github/actions/setup-kiln@v0.6.1
   with:
-    version: 0.6.0
+    version: 0.6.1
 ```
 
 To build from source:

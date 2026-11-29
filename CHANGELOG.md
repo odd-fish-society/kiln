@@ -4,6 +4,21 @@ Each release is an annotated tag (`v0.x.0`, or `v0.x.y` for a release of
 fixes only) whose message is the entry below. Versions before 1.0 may change
 the manifest API; every entry says whether existing manifests need to change.
 
+## 0.6.1
+
+Manifests are read with cluau 0.35.0. Existing manifests don't need to change, though
+`kiln check` may report more in them.
+
+- `.cluau` manifests are translated by cluau 0.35.0. Kiln 0.6.0 used cluau 0.5.0, so
+  manifests can now use the language features and fixes from the releases in between.
+  `kiln check` uses cluau 0.35.0's strict rules, which report some things it passed
+  before, such as `any` in a function's return type. `kiln convert` uses the same
+  release's converter.
+- The first build after the upgrade expands every plugin's manifests again, because
+  the translator's version is part of each expansion's key.
+- Luau stays at 0.688.
+- Kiln's suite uses hamr 0.2.2.
+
 ## 0.6.0
 
 Libraries can include the libraries they build on. Existing manifests don't need to
