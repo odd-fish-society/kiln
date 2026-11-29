@@ -18,6 +18,8 @@ class FileHashCache;
 //   .kiln/out/<cfg>/obj/<plugin>/<module|clib-name>/<v10>
 //   .kiln/out/<cfg>/pch/<plugin>/<module>/<v10>
 //   .kiln/out/<cfg>/lib/<plugin>/<v10>
+//   .kiln/out/<cfg>/cmake/<plugin>/<library>/<v10>
+//   .kiln/out/<cfg>/gen/<plugin>/cmake/<library>/<v10>
 //   .kiln/graph/<cfg>/code/<v10>
 //   .kiln/graph/<cfg>/<ct10>
 // <v10>/<ct10> are ten lowercase hex digits.

@@ -344,7 +344,8 @@ the header recompiles.
 ### Running a library's CMake configure
 
 Some libraries generate a header, such as a `config.h`, from their own CMake configure.
-`cmake_configure` runs it and puts the files you name on the library's include path:
+`cmake_configure` runs it and puts the files you name on the library's include path,
+which its plugin's dependents get too:
 
 ```cluau
 c_library "curl" {
@@ -358,9 +359,10 @@ c_library "curl" {
 }
 ```
 
-The configure runs with your workspace's compilers, with downloads and CMake's package
-registries off, and with its home folder inside `.kiln/`, so it fetches nothing and writes
-nothing outside your workspace. It reruns when an option changes or when a file it read
+The configure runs on a copy of the source, with your workspace's compilers, with
+downloads and CMake's package registries off, and with its home folder inside `.kiln/`, so
+it changes nothing in the source, fetches nothing and writes nothing outside your
+workspace. It reruns when an option changes or when a file it read
 changes. You need `cmake` (and `ninja` or `make`) only when a build uses the rule.
 
 `kiln check` type-checks every manifest against `types/build.d.luau` (yours, or the one

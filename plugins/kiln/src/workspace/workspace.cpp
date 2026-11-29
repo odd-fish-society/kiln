@@ -233,6 +233,18 @@ Result<Workspace> load_workspace(const fs::path& root) {
         if (base.empty() || base == "." || base[0] == '/' || base == ".." || util::starts_with(base, "../"))
             return Result<Workspace>::fail("workspaces: '" + inc.path +
                                            "' must be a folder inside the workspace");
+        // Inside the workspace once links are resolved, too: a link to a
+        // folder outside would read sources the workspace doesn't hold.
+        auto inside = [&](const fs::path& p, std::string* real_out) {
+            std::error_code cec;
+            const fs::path real_root = fs::weakly_canonical(ws.root, cec);
+            const fs::path real = fs::weakly_canonical(p, cec);
+            *real_out = real.generic_string();
+            const std::string rel = cec ? std::string() : util::norm(real.lexically_relative(real_root).generic_string());
+            return !(cec || rel.empty() || rel == "." || rel == ".." || util::starts_with(rel, "../"));
+        };
+        if (std::string real; !inside(ws.root / base, &real))
+            return Result<Workspace>::fail("workspaces: '" + inc.path + "' leads outside the workspace (" + real + ")");
         auto inc_file = find_manifest(ws.root / base, "kiln.workspace", ws.root);
         if (!inc_file.ok())
             return Result<Workspace>::fail(inc_file.error);
@@ -273,8 +285,16 @@ Result<Workspace> load_workspace(const fs::path& root) {
                                                ": an included workspace can't include workspaces of its own");
             if (iw.plugin_roots_declared) {
                 inc_roots.clear();
-                for (auto& pr : iw.plugin_roots)
-                    inc_roots.push_back({util::norm(pr.path), pr.layer});
+                for (auto& pr : iw.plugin_roots) {
+                    const std::string path = util::norm(pr.path);
+                    std::string real;
+                    if (path.empty() || path[0] == '/' || path == ".." || util::starts_with(path, "../") ||
+                        (fs::exists(ws.root / base / path) && !inside(ws.root / base / path, &real)))
+                        return Result<Workspace>::fail(base + "/" + *inc_file +
+                                                       ": plugin_roots: root path must be relative to its "
+                                                       "workspace and inside it: '" + pr.path + "'");
+                    inc_roots.push_back({path, pr.layer});
+                }
             }
         }
 

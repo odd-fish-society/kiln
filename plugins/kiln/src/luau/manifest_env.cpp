@@ -587,9 +587,14 @@ CMakeConfigureDecl read_cmake_configure(lua_State* L, int idx, EvalState* st, co
             if (lua_type(L, -2) != LUA_TSTRING)
                 luaL_error(L, "%s: cmake_configure options are { NAME = value } pairs", what.c_str());
             const std::string key = lua_tostring(L, -2);
-            if (kReserved.count(key))
+            // NAME or CMake's NAME:TYPE; either way NAME is the variable.
+            const std::string name = key.substr(0, key.find(':'));
+            if (name.empty() || name.find_first_of("= \t\n") != std::string::npos)
+                luaL_error(L, "%s: cmake_configure option %s isn't a CMake variable name (NAME or NAME:TYPE)",
+                           what.c_str(), key.c_str());
+            if (kReserved.count(name))
                 luaL_error(L, "%s: cmake_configure sets %s itself; it can't be an option", what.c_str(),
-                           key.c_str());
+                           name.c_str());
             // CMake's values are strings; a boolean is "ON" or "OFF".
             if (lua_type(L, -1) != LUA_TSTRING)
                 luaL_error(L, "%s: cmake_configure option %s must be a string (CMake's booleans are \"ON\" and \"OFF\")",

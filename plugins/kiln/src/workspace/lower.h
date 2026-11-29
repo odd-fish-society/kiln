@@ -55,6 +55,11 @@ struct LowerCtx {
         std::map<std::string, std::string> module_archive_paths; // module → .a path
         std::vector<TaskId> archives;      // all module archive task ids
         std::optional<TaskId> interface_task;
+        // The tasks writing its public headers (CMake configures, FlatBuffers
+        // generation) and its public dependencies' ones. A dependent's
+        // compile depends on them directly: the executor trusts a header just
+        // written only when its producer is a direct dependency.
+        std::vector<TaskId> header_generators;
         std::optional<TaskId> provider;
         std::optional<TaskId> assets;      // its asset_manifest task, when it has assets
         std::map<std::string, std::vector<TaskId>> clib_compiles;

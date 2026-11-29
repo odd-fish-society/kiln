@@ -129,7 +129,10 @@ struct CLibraryDecl {
     std::vector<std::string> sources;
     std::vector<std::string> includes;        // private (for own TUs)
     std::vector<std::string> public_includes;
-    std::vector<std::string> defines;
+    std::vector<std::string> defines;         // its consumers see them too
+    // Defines for its own TUs only, from an `extend`'s private_defines. Set at
+    // lowering, never serialized.
+    std::vector<std::string> private_defines;
     std::vector<std::string> platforms;
     std::vector<std::string> configs;
     std::string c_std;

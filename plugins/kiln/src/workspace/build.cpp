@@ -440,6 +440,10 @@ Result<void> add_expansions(const Workspace& ws, Scheduler& sched, PlannedTarget
         d.rule_version = rules::rule_version("expand_plugin");
         d.declared_inputs = exp.input_files;
         d.declared_inputs.push_back(ws.workspace_file);
+        // An included workspace's plugin reads that workspace's file too (its
+        // dependencies are what its `dep:` paths name).
+        if (auto origin = ws.plugin_origin.find(plugin); origin != ws.plugin_origin.end())
+            d.declared_inputs.push_back(origin->second + "/kiln.workspace.cluau");
         std::sort(d.declared_inputs.begin(), d.declared_inputs.end());
         d.declared_inputs.erase(
             std::unique(d.declared_inputs.begin(), d.declared_inputs.end()),
@@ -484,6 +488,45 @@ Result<void> apply_extensions(const Workspace& ws, LowerCtx& lctx, const std::ve
     auto append = [](std::vector<std::string>& to, const std::vector<std::string>& from) {
         to.insert(to.end(), from.begin(), from.end());
     };
+    // A plugin none of whose modules and c_libraries names a public include
+    // gets <plugin>/include, and so does a module naming none for its own
+    // compiles. An extension only appends, so a library it gives its first
+    // public include keeps that default: as a public include where the
+    // plugin's interface had it, else for the module's own compiles only.
+    std::set<std::string> default_include;
+    for (auto& [name, ds] : lctx.declsets) {
+        bool any = false;
+        for (auto& m : ds.modules)
+            any = any || !m.public_includes.empty();
+        for (auto& c : ds.c_libraries)
+            any = any || !c.public_includes.empty();
+        if (!any)
+            default_include.insert(name);
+    }
+    // The plugins `plugin` depends on, itself included. Plugins lower in
+    // dependency order, so an extension's dependency must be one of them: any
+    // other could lower after the module it's added to, or sit in a higher
+    // layer.
+    auto reaches = [&](const std::string& plugin, const std::string& dep) {
+        std::set<std::string> seen;
+        std::vector<std::string> todo = {plugin};
+        while (!todo.empty()) {
+            std::string p = todo.back();
+            todo.pop_back();
+            if (p == dep)
+                return true;
+            if (!seen.insert(p).second)
+                continue;
+            auto it = lctx.declsets.find(p);
+            if (it == lctx.declsets.end() || !it->second.plugin)
+                continue;
+            for (auto* list : {&it->second.plugin->public_deps, &it->second.plugin->private_deps,
+                               &it->second.plugin->optional_deps})
+                for (auto& d : *list)
+                    todo.push_back(d);
+        }
+        return false;
+    };
     for (auto& plugin : order) {
         for (auto& e : lctx.declsets[plugin].extends) {
             auto slash = e.target.find('/');
@@ -493,12 +536,38 @@ Result<void> apply_extensions(const Workspace& ws, LowerCtx& lctx, const std::ve
             auto ds = lctx.declsets.find(tp);
             if (ds == lctx.declsets.end())
                 continue; // not enabled for this target
+            for (auto* deps : {&e.deps_public, &e.deps_private})
+                for (auto& dep : *deps) {
+                    const std::string dp = dep.substr(0, dep.find('/'));
+                    if (!lctx.declsets.count(dp))
+                        return Result<void>::fail(e.file + ": extend \"" + e.target + "\": its dependency '" +
+                                                  dep + "' names plugin '" + dp +
+                                                  "', which this target doesn't enable");
+                    if (!reaches(tp, dp))
+                        return Result<void>::fail(e.file + ": extend \"" + e.target + "\": its dependency '" +
+                                                  dep + "' is in plugin '" + dp + "', which '" + tp +
+                                                  "' doesn't depend on; an extension can only add a dependency "
+                                                  "on a plugin '" + tp + "' already depends on");
+                }
+            const std::string default_dir =
+                util::join_rel(fs::path(ws.plugin_manifest_paths.at(tp)).parent_path().generic_string(), "include");
+            auto add_public_includes = [&](std::vector<std::string>& to, std::vector<std::string>* own) {
+                if (e.public_includes.empty())
+                    return;
+                if (to.empty()) {
+                    if (default_include.count(tp))
+                        to.push_back(default_dir);
+                    else if (own)
+                        own->push_back(default_dir);
+                }
+                append(to, e.public_includes);
+            };
             bool found = false;
             for (auto& m : ds->second.modules) {
                 if (m.name != tm)
                     continue;
                 found = true;
-                append(m.public_includes, e.public_includes);
+                add_public_includes(m.public_includes, &m.private_includes);
                 append(m.private_includes, e.private_includes);
                 append(m.public_defines, e.public_defines);
                 append(m.private_defines, e.private_defines);
@@ -516,9 +585,9 @@ Result<void> apply_extensions(const Workspace& ws, LowerCtx& lctx, const std::ve
                 if (!e.public_defines.empty() || !e.deps_public.empty() || !e.deps_private.empty())
                     return Result<void>::fail(e.file + ": extend \"" + e.target +
                                               "\": a c_library has no public_defines or deps");
-                append(c.public_includes, e.public_includes);
+                add_public_includes(c.public_includes, nullptr);
                 append(c.includes, e.private_includes);
-                append(c.defines, e.private_defines);
+                append(c.private_defines, e.private_defines);
                 append(c.syslibs, e.syslibs);
                 append(c.public_syslibs, e.public_syslibs);
                 append(c.public_link_flags, e.public_link_flags);
@@ -850,10 +919,18 @@ Result<BuildOutcome> run_build(const BuildOptions& opts, console::Renderer& rend
     std::map<std::string, std::map<std::string, std::set<std::string>>> config_folders;
     for (auto& t : plan) {
         std::set<std::string>& folders = config_folders[t.r.ct.name()][t.r.target.name];
-        for (size_t index : t.tasks)
-            for (const std::string& out : sched.graph().nodes()[index].decl.declared_outputs)
+        for (size_t index : t.tasks) {
+            const TaskDecl& decl = sched.graph().nodes()[index].decl;
+            for (const std::string& out : decl.declared_outputs)
                 if (std::string f = variant_folder_of(out); !f.empty())
                     folders.insert(std::move(f));
+            // A configure's working folder (its copy and CMake's build) is
+            // no output, but its variant's all the same.
+            if (decl.id.rule == "cmake_configure")
+                if (auto it = decl.params.find("build_dir"); it != decl.params.end())
+                    if (std::string f = variant_folder_of(it->second + "/x"); !f.empty())
+                        folders.insert(std::move(f));
+        }
     }
     for (auto& [config, built] : config_folders) {
         if (!outcome.failed)

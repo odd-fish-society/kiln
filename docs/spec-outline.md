@@ -965,7 +965,9 @@ workspace "game" {
 ```
 
 Each entry names a folder inside the workspace holding a `kiln.workspace.cluau` (a
-library's own repository, usually a git submodule). Kiln reads that file for its plugin
+library's own repository, usually a git submodule). The folder must stay inside the
+workspace with links resolved, and so must its own `plugin_roots`; its workspace file is
+an input of its plugins' expansions. Kiln reads that file for its plugin
 roots and its dependencies and ignores the rest of it: the consumer's pools, tools,
 configs and settings apply to everything. Commands run inside the included folder still
 build it on its own, as its own workspace.
@@ -999,10 +1001,15 @@ build it on its own, as its own workspace.
   The fields are a module's lists: `public_includes`, `private_includes`,
   `public_defines`, `private_defines`, `deps`, `syslibs`, `public_syslibs`,
   `public_link_flags` and `flags` (a c_library takes no public defines and no deps).
-  An extension only appends; it can't remove or replace anything. Extensions apply when
-  a target is lowered, in plugin order, so a plugin's cached expansion is never edited.
-  One naming a plugin the workspace doesn't have, or a module the plugin doesn't
-  declare, is an error; one naming a plugin the target hasn't enabled does nothing.
+  An extension only appends; it can't remove or replace anything. A plugin that relies
+  on its default `include/` folder keeps it when an extension adds its first public
+  include, and a c_library's `private_defines` reach only its own compiles. A dependency
+  an extension adds must be in the extended plugin or one it already depends on (an
+  error naming the extension otherwise), since plugins lower in dependency order and
+  layers only allow those. Extensions apply when a target is lowered, in plugin order,
+  so a plugin's cached expansion is never edited. One naming a plugin the workspace
+  doesn't have, or a module the plugin doesn't declare, is an error; one naming a plugin
+  the target hasn't enabled does nothing.
 - `kiln check` checks the consumer's own manifests. An included workspace's are its own
   repository's to check.
 
@@ -1014,7 +1021,11 @@ helper of the same path as the consumer's, a consumer's plugin standing in for a
 included one (and its dependency not fetched), duplicate plugins and targets, a missing
 or outside folder, a dependency pinned differently by the consumer, extensions (two of
 them, one removed, a missing module or plugin, a bad name), layers, `kiln check`'s
-scope, and two variants' precompiled headers.
+scope, two variants' precompiled headers, an extension keeping the default include and a
+c_library's private define private, a module keeping its own default include, an
+extension's dependency on a plugin the extended one doesn't depend on, a module depending on a plugin its own doesn't list, an included
+folder linked outside the workspace, an included plugin root outside it (by its path or a link), and an edit to
+an included workspace file reaching its plugins.
 
 ## 7. Two graphs
 
@@ -1296,27 +1307,50 @@ c_library "curl" {
 ```
 
 `source` is the folder holding the project's `CMakeLists.txt`. One task configures it in
-its own build folder, `.kiln/out/<config>/cmake/<plugin>/<library>/`, emptied first so no
-setting from an earlier run is left in the cache. Each of `outputs` (a path in the build
-folder) is then copied to `.kiln/out/<config>/gen/<plugin>/cmake/<library>/`, under its file
-name or, with `base`, its path under that folder, the way `embed` names its entries. That
-folder joins the library's private include path, and every compile of the library waits
-for the task. `options` become `-D<name>=<value>`. Their values are strings, as CMake's are, so a
-boolean is `"ON"` or `"OFF"`.
+its own folder, `.kiln/out/<config>/cmake/<plugin>/<library>/<variant>/`, emptied first so
+no setting from an earlier run is left in the cache. CMake gets a copy of the source
+(`source/` there, without version-control folders), never the folder itself: some
+configures write into their source (zlib's renames a header), and a source folder may be
+a dependency's tree in the store, which every dependent shares. A link that leads out of
+the source points at its target in the copy, but a configure reading
+`${CMAKE_SOURCE_DIR}/../x` finds nothing there, so the source folder must hold what its
+configure reads. Git's repository discovery stops at the task's folder, so a configure
+asking git for a version gets no answer, as in a release tarball, rather than the
+workspace's commit, which isn't an input. It configures that copy in `build/`. Each of `outputs` (a path in `build/`) is then copied to
+`.kiln/out/<config>/gen/<plugin>/cmake/<library>/<variant>/`, under its file name or,
+with `base`, its path under that folder, the way `embed` names its entries; that folder
+is emptied too, so an output dropped from the manifest leaves the include path. It joins
+the library's public include path, and so its plugin's, because a library's public
+headers often include what its configure writes (libogg's `config_types.h`). The
+plugin's interface waits for the task, and every compile that can include an output, the
+library's own and its dependents', depends on it. The variant is a hash of the
+configure's settings, so two targets that configure one library differently (a
+feature-dependent option, another compiler) keep a folder each. `options` become
+`-D<name>=<value>`; a name may carry CMake's type (`["NAME:BOOL"] = "ON"`). Their values
+are strings, as CMake's are, so a boolean is `"ON"` or `"OFF"`.
 
 The configure is kept inside the workspace and matched to the build:
 
-- Downloads are off (`FETCHCONTENT_FULLY_DISCONNECTED`) and so are CMake's user and system
-  package registries, for both export and lookup. `HOME` and the `XDG_` folders point into
-  the build folder, so nothing CMake would keep in a home directory lands outside it.
-- The caller's `CMAKE_*`, `CTEST_*`, `CC`, `CXX` and flag variables (`CFLAGS`, `CXXFLAGS`,
-  `CPPFLAGS`, `LDFLAGS`) don't reach it.
+- `FetchContent` downloads are off (`FETCHCONTENT_FULLY_DISCONNECTED`) and so are CMake's
+  user and system package registries, for both export and lookup. `HOME` and the `XDG_`
+  folders point into the task's folder, so nothing CMake would keep in a home directory
+  lands outside it. A project that downloads with `file(DOWNLOAD)` at configure time
+  still can; that's the project's choice, and its file lands in the task's folder.
+- The caller's `CMAKE_*`, `CTEST_*`, `GIT_*`, `CC`, `CXX` and flag variables (`CFLAGS`,
+  `CXXFLAGS`, `CPPFLAGS`, `LDFLAGS`) don't reach it, nor do pkg-config's (`PKG_CONFIG*`)
+  or the compilers' search paths (`CPATH`, `C_INCLUDE_PATH`, `CPLUS_INCLUDE_PATH`,
+  `LIBRARY_PATH`). `PATH` does, as it does for every tool, and so do `<Package>_ROOT` and
+  `<Package>_DIR` (their names can't be told from a tool manager's `NVM_DIR` or
+  `SSL_CERT_DIR`): a package CMake finds on the system is the system's, as for any
+  compile, and isn't an input.
 - The compilers are the workspace's `cc` and `cxx` tools, so the configure probes the
   compilers the library is built with, and the config sets `CMAKE_BUILD_TYPE` (`Release`
   for an optimized config, else `Debug`).
-- These settings are Kiln's; naming one of them in `options` is an error.
+- These settings are Kiln's; naming one of them in `options`, with or without a type, is
+  an error.
 
-`cmake` is a tool like any other: the `tools` table's, else the one on `PATH`, and the
+`cmake` is a tool like any other: the `tools` table's (a bare name there is looked up on
+`PATH`), else the one on `PATH`, and the
 generator is Ninja when there is a `ninja`, else Unix Makefiles. Only a build that lowers
 the library needs them. Without one the build fails with the library's name and its
 manifest line, and a `tools` entry that doesn't exist says so.
@@ -1330,16 +1364,22 @@ left out, since the binary's hash covers them. A file the project reads with `fi
 isn't reported; listing it in `inputs` reruns the configure when it changes.
 
 An output that holds the workspace's absolute path, or the source folder's (as written or
-with links resolved), is an error: anything compiled from it would differ between two
-checkouts. A clean configure prints nothing, and a failed one or one with warnings shows
-CMake's output and the path of its configure log.
+with links resolved), as a whole path, is an error: anything compiled from it would differ
+between two checkouts. A clean configure prints nothing, and a failed one or one with
+warnings shows CMake's output and the folder of its logs.
 
 The tests (KM) cover a header compiled into a module and into a c_library, a second build
 running nothing, an option change and an edit to an included module rerunning the
 configure while an unrelated edit doesn't, `inputs`, a dependency's folder from the store,
 a missing `cmake`, an output holding the workspace's path, a reserved option, an output
-outside the build folder, a source with no `CMakeLists.txt`, and a configure that sees no
-caller settings and writes nothing to the caller's home.
+outside the build folder, a source with no `CMakeLists.txt`, a configure that sees no
+caller settings and writes nothing to the caller's home, a configure renaming a file of
+its source leaving both a source folder and a store tree as they were, a dependent
+reading an output through the library's header with no rerun, a reserved option given a
+type, a dropped output leaving the include path, a `tools` entry naming `cmake` on
+`PATH`, two targets configuring one library differently, links in the source (inside it
+and leading out), a configure asking git, a path after a flag in an output, and a
+precompiled header including an output.
 
 ## 7a. Self-hosting
 

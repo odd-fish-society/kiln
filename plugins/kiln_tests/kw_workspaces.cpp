@@ -316,3 +316,144 @@ TEST_CASE("KW.8 one module built for two variants keeps a precompiled header per
             ++variants;
     CHECK(variants == 2);
 }
+
+namespace {
+
+// One workspace (an extension needs no composition): `lib` uses its plugin's
+// default include folder, and `app` extends it.
+std::map<std::string, std::string> extended(const std::string& app_extra) {
+    return {
+        {"kiln.workspace.cluau", "workspace \"x\" { strict_globs = true }\n"},
+        {"build/app.target.cluau", "target \"app\" { platforms = { \"linux\" }, link = { \"app/main\" } }\n"},
+        {"plugins/base/plugin.build.cluau", "plugin \"base\" {}\nmodule \"base\" { sources = { \"src/base.cpp\" } }\n"},
+        {"plugins/base/include/base.h", "int base_value();\n"},
+        {"plugins/base/src/base.cpp", "#include \"base.h\"\nint base_value() { return 1; }\n"},
+        {"plugins/lib/plugin.build.cluau",
+         "plugin \"lib\" { public_deps = { \"base\" } }\n"
+         "module \"lib\" { sources = { \"src/lib.cpp\" } }\n"
+         "c_library \"clib\" { sources = { \"src/clib.c\" } }\n"},
+        {"plugins/lib/include/lib.h", "int lib_value();\nextern \"C\" int clib_value(void);\n"},
+        {"plugins/lib/src/lib.cpp",
+         "#include \"lib.h\"\n#ifdef WITH_BASE\n#include \"base.h\"\nint lib_value() { return 2 + base_value(); }\n"
+         "#else\nint lib_value() { return 2; }\n#endif\n"},
+        {"plugins/lib/src/clib.c", "#ifndef CLIB_PRIVATE\n#define CLIB_PRIVATE 0\n#endif\n"
+                                   "int clib_value(void) { return CLIB_PRIVATE; }\n"},
+        {"plugins/zzz/plugin.build.cluau", "plugin \"zzz\" {}\nmodule \"zzz\" { sources = { \"zzz.cpp\" } }\n"},
+        {"plugins/zzz/zzz.cpp", "int zzz_value() { return 4; }\n"},
+        {"plugins/app/plugin.build.cluau",
+         "plugin \"app\" { public_deps = { \"lib\", \"zzz\" } }\n"
+         "module \"main\" { sources = { \"src/main.cpp\" }, deps = { private = { \"lib/lib\", \"lib/clib\" } } }\n" +
+             app_extra},
+        {"plugins/app/extra/extra.h", "#define EXTRA_VALUE 10\n"},
+        {"plugins/app/src/main.cpp",
+         "#include \"lib.h\"\n#ifdef __has_include\n#if __has_include(\"extra.h\")\n#include \"extra.h\"\n#endif\n#endif\n"
+         "#ifndef EXTRA_VALUE\n#define EXTRA_VALUE 0\n#endif\n#ifdef CLIB_PRIVATE\n#error a private define leaked\n#endif\n"
+         "int main() { return lib_value() + clib_value() + EXTRA_VALUE; }\n"},
+    };
+}
+
+} // namespace
+
+TEST_CASE("KW.9 an extension only appends: the default include stays, private defines stay private, "
+          "and a dependency must be one the plugin already has") {
+    TempDir tmp;
+    auto ws = tmp.path / "ws";
+    write_tree(ws, extended("extend \"lib/lib\" { public_includes = { \"extra\" } }\n"
+                            "extend \"lib/clib\" { private_defines = { \"CLIB_PRIVATE=20\" } }\n"
+                            "extend \"lib/lib\" { private_defines = { \"WITH_BASE\" }, deps = { private = { \"base/base\" } } }\n"));
+    auto r = run_kiln(ws, build({"app"}));
+    INFO(r.out);
+    REQUIRE(r.code == 0);
+    CHECK(run_bin(ws, "app") == 3 + 20 + 10);
+
+    // A module relying on its own default include keeps it for its compiles
+    // when its plugin's interface has other public includes.
+    write_tree(ws, {{"plugins/lib/plugin.build.cluau",
+                     "plugin \"lib\" { public_deps = { \"base\" } }\n"
+                     "module \"lib\" { sources = { \"src/lib.cpp\" } }\n"
+                     "module \"other\" { sources = { \"src/other.cpp\" }, public_includes = { \"include\" } }\n"
+                     "c_library \"clib\" { sources = { \"src/clib.c\" } }\n"},
+                    {"plugins/lib/src/other.cpp", "int other_value() { return 0; }\n"}});
+    write_tree(ws, extended("extend \"lib/lib\" { public_includes = { \"extra\" } }\n"));
+    auto own = run_kiln(ws, build({"app"}));
+    INFO(own.out);
+    REQUIRE(own.code == 0);
+    CHECK(run_bin(ws, "app") == 2 + 0 + 10);
+
+    // A dependency on a plugin `lib` doesn't depend on could lower after it.
+    write_tree(ws, extended("extend \"lib/lib\" { deps = { private = { \"zzz/zzz\" } } }\n"));
+    auto bad = run_kiln(ws, build({"app"}));
+    INFO(bad.out);
+    CHECK(bad.code != 0);
+    CHECK(bad.out.find("plugins/app/plugin.build.cluau:3: extend \"lib/lib\": its dependency 'zzz/zzz' is in plugin "
+                       "'zzz', which 'lib' doesn't depend on") != std::string::npos);
+    CHECK(bad.out.find("internal") == std::string::npos);
+
+    // A module's dependency on a plugin its own doesn't list says so.
+    write_tree(ws, extended(""));
+    write_tree(ws, {{"build/aaa.target.cluau", "target \"aaa\" { platforms = { \"linux\" }, link = { \"aaa/main\" } }\n"},
+                    {"plugins/aaa/plugin.build.cluau",
+                     "plugin \"aaa\" {}\nmodule \"main\" { sources = { \"main.cpp\" }, deps = { private = { \"zzz/zzz\" } } }\n"},
+                    {"plugins/aaa/main.cpp", "int main() { return 0; }\n"}});
+    auto undeclared = run_kiln(ws, build({"aaa"}));
+    INFO(undeclared.out);
+    CHECK(undeclared.code != 0);
+    CHECK(undeclared.out.find("module 'aaa/main' depends on plugin 'zzz', but plugin 'aaa' doesn't list it in "
+                              "public_deps, private_deps or optional_deps") != std::string::npos);
+}
+
+TEST_CASE("KW.10 an included folder or plugin root leading outside is refused, and an included workspace "
+          "file is an input of its plugins") {
+    TempDir tmp;
+    auto commit = commit_lib(tmp.path / "up", 7);
+    {
+        auto ws = tmp.path / "linked";
+        write_tree(ws, consumer());
+        write_tree(tmp.path / "outside", lib_workspace((tmp.path / "up").string(), commit));
+        fs::create_directories(ws / "libs");
+        fs::create_symlink(tmp.path / "outside", ws / "libs/libw");
+        auto r = run_kiln(ws, build({"app"}));
+        INFO(r.out);
+        CHECK(r.code != 0);
+        CHECK(r.out.find("workspaces: 'libs/libw' leads outside the workspace") != std::string::npos);
+    }
+    {
+        auto ws = tmp.path / "roots";
+        write_tree(ws, consumer());
+        auto lib = lib_workspace((tmp.path / "up").string(), commit);
+        lib["kiln.workspace.cluau"] = "workspace \"libw\" { plugin_roots = { { path = \"../../elsewhere\" } } }\n";
+        write_tree(ws / "libs/libw", lib);
+        auto r = run_kiln(ws, build({"app"}));
+        INFO(r.out);
+        CHECK(r.code != 0);
+        CHECK(r.out.find("plugin_roots: root path must be relative to its workspace and inside it: '../../elsewhere'") !=
+              std::string::npos);
+    }
+    {
+        auto ws = tmp.path / "rootlink";
+        write_tree(ws, consumer());
+        auto lib = lib_workspace((tmp.path / "up").string(), commit);
+        lib["kiln.workspace.cluau"] = "workspace \"libw\" { plugin_roots = { { path = \"roots\" } } }\n";
+        write_tree(ws / "libs/libw", lib);
+        fs::create_directories(tmp.path / "elsewhere");
+        fs::create_symlink(tmp.path / "elsewhere", ws / "libs/libw/roots");
+        auto r = run_kiln(ws, build({"app"}));
+        INFO(r.out);
+        CHECK(r.code != 0);
+        CHECK(r.out.find("plugin_roots: root path must be relative to its workspace and inside it: 'roots'") !=
+              std::string::npos);
+    }
+    {
+        auto ws = tmp.path / "input";
+        write_tree(ws, consumer());
+        write_tree(ws / "libs/libw", lib_workspace((tmp.path / "up").string(), commit));
+        REQUIRE(run_kiln(ws, build({"app"})).code == 0);
+        // Dropping the dependency the wrapper's `dep:` paths name fails the
+        // next build instead of keeping the cached expansion.
+        write_tree(ws / "libs/libw", {{"kiln.workspace.cluau", "workspace \"libw\" { strict_globs = true }\n"}});
+        auto r = run_kiln(ws, build({"app"}));
+        INFO(r.out);
+        CHECK(r.code != 0);
+        CHECK(r.out.find("'dep:lib' names dependency 'lib'") != std::string::npos);
+    }
+}

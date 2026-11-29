@@ -103,6 +103,11 @@ std::string variant_folder_of(const std::string& rel_path) {
             return join(p, 7);
         if (p.size() >= 7 && p[3] == "lib" && is_v10(p[5]))
             return join(p, 6);
+        // A cmake_configure's working folder and its outputs.
+        if (p.size() >= 8 && p[3] == "cmake" && is_v10(p[6]))
+            return join(p, 7);
+        if (p.size() >= 9 && p[3] == "gen" && p[5] == "cmake" && is_v10(p[7]))
+            return join(p, 8);
         return "";
     }
     if (p[1] == "graph") {
@@ -201,6 +206,8 @@ SweepStats sweep_all_variants(const fs::path& root,
         collect(out + "/obj", 3);
         collect(out + "/pch", 3);
         collect(out + "/lib", 2);
+        collect(out + "/cmake", 3);
+        collect(out + "/gen", 4);
         collect(".kiln/graph/" + config + "/code", 1);
         collect(".kiln/graph/" + config, 1);
         for (auto& dir : candidates)

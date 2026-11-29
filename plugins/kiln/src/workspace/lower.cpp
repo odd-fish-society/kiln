@@ -273,10 +273,13 @@ std::string tool_or_path(const LowerCtx& ctx, const std::string& name) {
     return util::find_in_path(name);
 }
 
-// cmake_configure (spec §7.5): one task configures `c.source` in its own
-// build folder and copies the named outputs into the library's include
-// folder, which the caller adds to the library's private includes; every
-// compile of the library waits for the task.
+// cmake_configure (spec §7.5): one task configures a copy of `c.source` in
+// its own folder and copies the named outputs into the library's include
+// folder, which joins the library's public includes; the plugin's interface
+// waits for the task, so every compile that can include an output (the
+// library's own and its dependents') runs after it. Both folders are keyed by
+// the configure's variant, so two targets configuring one library
+// differently (a feature-dependent option, another compiler) keep their own.
 struct CMakeConfigureLowered {
     TaskId task;
     std::string include_dir;
@@ -290,10 +293,13 @@ Result<CMakeConfigureLowered> lower_cmake_configure(Scheduler& sched, LowerCtx& 
     const std::string cmake = tool_or_path(ctx, "cmake");
     if (cmake.empty())
         return R::fail(who + " needs cmake, which is neither in the workspace's `tools` table nor on PATH");
+    // A bare name is looked up on PATH, and that binary is the one hashed.
     std::error_code ec;
-    const bool found = cmake.find('/') == std::string::npos
-                           ? !util::find_in_path(cmake).empty()
-                           : fs::is_regular_file(fs::path(cmake).is_absolute() ? fs::path(cmake) : ctx.ws->root / cmake, ec);
+    const std::string cmake_path = cmake.find('/') == std::string::npos ? util::find_in_path(cmake) : cmake;
+    const bool found = !cmake_path.empty() &&
+                       fs::is_regular_file(fs::path(cmake_path).is_absolute() ? fs::path(cmake_path)
+                                                                               : ctx.ws->root / cmake_path,
+                                           ec);
     if (!found)
         return R::fail(who + " needs cmake, and the `tools` table's " + cmake + " doesn't exist");
     // The generator only has to exist for the configure to run: Ninja when
@@ -310,14 +316,14 @@ Result<CMakeConfigureLowered> lower_cmake_configure(Scheduler& sched, LowerCtx& 
 
     const std::string cfg = cfg_name(ctx.ct);
     std::map<std::string, std::string> params;
+    params["plugin"] = plugin;
+    params["library"] = lib;
     params["source"] = c.source;
-    params["build_dir"] = ".kiln/out/" + cfg + "/cmake/" + plugin + "/" + lib;
-    params["include_dir"] = ".kiln/out/" + cfg + "/gen/" + plugin + "/cmake/" + lib;
     params["build_type"] = opt_for(ctx.ct) == "0" ? "Debug" : "Release";
     params["generator"] = generator;
     params["make_program"] = make_program;
     params["tool"] = cmake;
-    set_tool_hash(ctx, params, cmake);
+    set_tool_hash(ctx, params, cmake_path);
     params["cc"] = cc;
     params["cxx"] = cxx;
     params["cc_hash"] = ctx.toolchain->fingerprint(cc, ctx.ws->root, true);
@@ -326,6 +332,14 @@ Result<CMakeConfigureLowered> lower_cmake_configure(Scheduler& sched, LowerCtx& 
         params["option." + k] = v;
     set_indexed(params, "output", c.outputs);
     set_indexed(params, "entry", c.entries);
+    // The folders' variant leaves the compilers' identity out, like the
+    // tools' (code_variant): a new compiler reruns the configure in place.
+    std::map<std::string, std::string> settings = params;
+    settings.erase("cc_hash");
+    settings.erase("cxx_hash");
+    const Hash256 variant = code_variant(ctx, "cmake_configure", settings, {});
+    params["build_dir"] = ".kiln/out/" + cfg + "/cmake/" + plugin + "/" + lib + "/" + variant_dir(variant);
+    params["include_dir"] = ".kiln/out/" + cfg + "/gen/" + plugin + "/cmake/" + lib + "/" + variant_dir(variant);
     std::vector<std::string> outputs;
     for (auto& e : c.entries)
         outputs.push_back(params["include_dir"] + "/" + e);
@@ -333,7 +347,7 @@ Result<CMakeConfigureLowered> lower_cmake_configure(Scheduler& sched, LowerCtx& 
     inputs.push_back(c.source + "/CMakeLists.txt");
     inputs = sorted_uniq(std::move(inputs));
     TaskDecl d = make_task(ctx, "cmake_configure", pdir + "/" + lib + "/cmake_configure", params, inputs, {},
-                           outputs, "", code_variant(ctx, "cmake_configure", params, {}));
+                           outputs, "", variant);
     CMakeConfigureLowered out{d.id, params["include_dir"]};
     if (auto added = sched.add(std::move(d)); !added.ok())
         return R::fail(added.error);
@@ -591,6 +605,14 @@ Result<void> lower_aggregates(Scheduler& sched, LowerCtx& ctx, const std::vector
     return Result<void>::success();
 }
 
+// A module's dependency on an enabled plugin that isn't lowered yet: plugins
+// lower in dependency order, so its plugin doesn't list that one.
+std::string undeclared_plugin_dep(const std::string& site, const std::string& plugin, const std::string& module,
+                                  const std::string& dep) {
+    return site + ": module '" + plugin + "/" + module + "' depends on plugin '" + dep + "', but plugin '" +
+           plugin + "' doesn't list it in public_deps, private_deps or optional_deps";
+}
+
 Result<void> lower_plugin(Scheduler& sched, LowerCtx& ctx, const std::string& plugin) {
     auto it = ctx.declsets.find(plugin);
     if (it == ctx.declsets.end())
@@ -606,6 +628,27 @@ Result<void> lower_plugin(Scheduler& sched, LowerCtx& ctx, const std::string& pl
                                                          : "c++";
     std::string cc = ctx.ws->config.tools.count("cc") ? ctx.ws->config.tools.at("cc") : "cc";
     std::string ar = ctx.ws->config.tools.count("ar") ? ctx.ws->config.tools.at("ar") : "ar";
+
+    // ---- CMake configures (before the interface) ------------------------------
+    // Keyed "m:<module>" and "c:<c_library>"; their folders are public includes
+    // of the plugin and its interface waits for them (lower_cmake_configure).
+    std::map<std::string, CMakeConfigureLowered> cmake_configures;
+    for (auto& m : declset.modules)
+        if (m.cmake_configure && passes_filter(m.platforms, m.configs, ctx.ct)) {
+            auto cm = lower_cmake_configure(sched, ctx, plugin, pdir, m.name, *m.cmake_configure,
+                                            m.file + ":" + std::to_string(m.line), cc, cxx);
+            if (!cm.ok())
+                return Result<void>::fail(cm.error);
+            cmake_configures.emplace("m:" + m.name, std::move(*cm));
+        }
+    for (auto& c : declset.c_libraries)
+        if (c.cmake_configure && passes_filter(c.platforms, c.configs, ctx.ct)) {
+            auto cm = lower_cmake_configure(sched, ctx, plugin, pdir, c.name, *c.cmake_configure,
+                                            c.file + ":" + std::to_string(c.line), cc, cxx);
+            if (!cm.ok())
+                return Result<void>::fail(cm.error);
+            cmake_configures.emplace("c:" + c.name, std::move(*cm));
+        }
 
     // Effective interface (own public + transitive public deps), incl. link
     // syslibs (KILN-3): a module/c_library requiring -l flags at link time
@@ -643,6 +686,8 @@ Result<void> lower_plugin(Scheduler& sched, LowerCtx& ctx, const std::string& pl
         }
         if (own_includes.empty())
             own_includes.push_back(util::join_rel(pdir, "include"));
+        for (auto& [key, cm] : cmake_configures)
+            own_includes.push_back(cm.include_dir);
         eff.includes = own_includes;
         eff.defines = own_defines;
         eff.syslibs = own_syslibs;
@@ -738,6 +783,16 @@ Result<void> lower_plugin(Scheduler& sched, LowerCtx& ctx, const std::string& pl
         set_indexed(params, "dep_interface", dep_ifaces);
         for (auto& [name, task] : fbs_gen_tasks)
             iface_deps.push_back(task);
+        for (auto& [key, cm] : cmake_configures)
+            iface_deps.push_back(cm.task);
+        for (auto& [name, task] : fbs_gen_tasks)
+            pt.header_generators.push_back(task);
+        for (auto& [key, cm] : cmake_configures)
+            pt.header_generators.push_back(cm.task);
+        for (auto& dep : declset.plugin->public_deps)
+            if (ctx.declsets.count(dep))
+                for (auto& g : ctx.tasks[dep].header_generators)
+                    pt.header_generators.push_back(g);
 
         const Hash256 variant = code_variant(ctx, "interface", params, iface_deps);
         pt.interface_path = interface_path(ctx.ct, plugin, variant);
@@ -814,10 +869,10 @@ Result<void> lower_plugin(Scheduler& sched, LowerCtx& ctx, const std::string& pl
                     defines.push_back(def);
             }
             if (!ctx.tasks[ref.plugin].interface_task)
-                return Result<void>::fail(site + ": internal: interface of '" +
-                                          ref.plugin + "' not lowered before '" + plugin +
-                                          "'");
+                return Result<void>::fail(undeclared_plugin_dep(site, plugin, m.name, ref.plugin));
             iface_deps.push_back(*ctx.tasks[ref.plugin].interface_task);
+            for (auto& g : ctx.tasks[ref.plugin].header_generators)
+                iface_deps.push_back(g);
         }
         for (auto& ref : priv_deps) {
             auto eit = ctx.effective.find(ref.plugin);
@@ -828,10 +883,10 @@ Result<void> lower_plugin(Scheduler& sched, LowerCtx& ctx, const std::string& pl
                     defines.push_back(def);
             }
             if (!ctx.tasks[ref.plugin].interface_task)
-                return Result<void>::fail(site + ": internal: interface of '" +
-                                          ref.plugin + "' not lowered before '" + plugin +
-                                          "'");
+                return Result<void>::fail(undeclared_plugin_dep(site, plugin, m.name, ref.plugin));
             iface_deps.push_back(*ctx.tasks[ref.plugin].interface_task);
+            for (auto& g : ctx.tasks[ref.plugin].header_generators)
+                iface_deps.push_back(g);
         }
         // embed (spec §7.4): per table, one task writes <name>.embed.h (it
         // depends on the name alone, so editing an embedded file recompiles
@@ -871,12 +926,9 @@ Result<void> lower_plugin(Scheduler& sched, LowerCtx& ctx, const std::string& pl
                 KILN_TRY(void_result(sched.add(std::move(td))));
             }
         }
-        if (m.cmake_configure) {
-            auto cm = lower_cmake_configure(sched, ctx, plugin, pdir, m.name, *m.cmake_configure, site, cc, cxx);
-            if (!cm.ok())
-                return Result<void>::fail(cm.error);
-            includes.push_back(cm->include_dir);
-            iface_deps.push_back(cm->task);
+        if (auto cm = cmake_configures.find("m:" + m.name); cm != cmake_configures.end()) {
+            includes.push_back(cm->second.include_dir);
+            iface_deps.push_back(cm->second.task);
         }
         for (auto& odep : declset.plugin->optional_deps)
             defines.push_back("KILN_HAS_" + util::to_upper(odep) + "=" +
@@ -961,7 +1013,7 @@ Result<void> lower_plugin(Scheduler& sched, LowerCtx& ctx, const std::string& pl
             // stays in declared_inputs.
             std::string pch_identity = pdir + "/" + m.name + "/pch:" + m.pch;
             TaskDecl pchd =
-                make_task(ctx, "compile_pch", pch_identity, pch_params, {m.pch}, {},
+                make_task(ctx, "compile_pch", pch_identity, pch_params, {m.pch}, iface_deps,
                           {out_header, gch}, "", mvariant);
             auto pch_id = pchd.id;
             KILN_TRY(void_result(sched.add(std::move(pchd))));
@@ -1118,13 +1170,9 @@ Result<void> lower_plugin(Scheduler& sched, LowerCtx& ctx, const std::string& pl
 
         std::optional<TaskId> cmake_task;
         std::string cmake_include_dir;
-        if (c.cmake_configure) {
-            auto cm = lower_cmake_configure(sched, ctx, plugin, pdir, c.name, *c.cmake_configure,
-                                            c.file + ":" + std::to_string(c.line), cc, cxx);
-            if (!cm.ok())
-                return Result<void>::fail(cm.error);
-            cmake_task = cm->task;
-            cmake_include_dir = cm->include_dir;
+        if (auto cm = cmake_configures.find("c:" + c.name); cm != cmake_configures.end()) {
+            cmake_task = cm->second.task;
+            cmake_include_dir = cm->second.include_dir;
         }
 
         std::vector<std::string> clib_incs = c.includes;
@@ -1157,7 +1205,11 @@ Result<void> lower_plugin(Scheduler& sched, LowerCtx& ctx, const std::string& pl
             settings["debug"] = debug_for(ctx.ct);
             settings["live"] = live::is_live_config(ctx.ws->config, ctx.ct) ? "1" : "0";
             set_indexed(settings, "include", clib_incs);
-            set_indexed(settings, "define", sorted_uniq(c.defines));
+            {
+                std::vector<std::string> defs = c.defines;
+                defs.insert(defs.end(), c.private_defines.begin(), c.private_defines.end());
+                set_indexed(settings, "define", sorted_uniq(std::move(defs)));
+            }
             set_indexed(settings, "flag", c.flags);
             cvariant = code_variant(ctx, "c_library", settings, compile_deps);
         }
@@ -1184,7 +1236,11 @@ Result<void> lower_plugin(Scheduler& sched, LowerCtx& ctx, const std::string& pl
             params["out"] = obj;
             params["depfile"] = obj + ".d";
             set_indexed(params, "include", clib_incs);
-            set_indexed(params, "define", sorted_uniq(c.defines));
+            {
+                std::vector<std::string> defs = c.defines;
+                defs.insert(defs.end(), c.private_defines.begin(), c.private_defines.end());
+                set_indexed(params, "define", sorted_uniq(std::move(defs)));
+            }
             set_indexed(params, "flag", c.flags);
             TaskDecl d =
                 make_task(ctx, is_c ? "compile_c" : "compile_cpp", src, params, {src},

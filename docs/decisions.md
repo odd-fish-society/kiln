@@ -1032,7 +1032,12 @@ CMake project's libraries is a larger job (reading its targets, building them, o
 
 CMake runs with downloads and package registries off and its home in the build folder,
 because a configure that fetched or wrote elsewhere would break the rule that a build
-touches nothing outside its workspace. It gets the workspace's compilers, so its probes
+touches nothing outside its workspace. It configures a copy of the source, not the source
+itself: zlib's configure renames a header of its own folder, which would change a
+checkout or, worse, a store tree every dependent shares. Copying costs a moment per
+configure; a check that the source didn't change would only report the damage after the
+fact. Its outputs are public, because public headers include them (libogg's), and keyed
+by the configure's variant like objects, because a feature-dependent option is ordinary. It gets the workspace's compilers, so its probes
 describe the compilers that build the library. Its inputs come from CMake's file API
 rather than a hashed copy of the whole source folder, so an edit that can't change the
 configure reruns nothing, and an output holding the checkout's path is refused because

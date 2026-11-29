@@ -32,7 +32,10 @@ Result<int> cmd_check(const fs::path& root_in, const std::string& defs_in) {
     if (!ec) {
         const fs::path bin = exe.parent_path();
         candidates.push_back(bin / "../types/build.d.luau");
-        candidates.push_back(bin / "../../../../types/build.d.luau");
+        // Only from a checkout's own build folder, never above it.
+        const fs::path out = bin.parent_path().parent_path();
+        if (bin.filename() == "bin" && out.filename() == "out" && out.parent_path().filename() == ".kiln")
+            candidates.push_back(out.parent_path().parent_path() / "types/build.d.luau");
     }
     if (defs.empty())
         for (const fs::path& candidate : candidates)

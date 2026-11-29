@@ -12,12 +12,16 @@ the manifest API; every entry says whether existing manifests need to change.
   consumer's plugin of the same name is used instead of an included one, so a shared
   library is built once; any other duplicate is an error.
 - `extend "plugin/module" { ... }` in a plugin manifest appends defines, flags, includes,
-  dependencies and link settings to another plugin's module or c_library.
+  dependencies and link settings to another plugin's module or c_library. A dependency it
+  adds must be in a plugin the extended one already depends on.
 - `cmake_configure = { source, options, outputs }` on a module or c_library runs a CMake
-  configure of `source` and puts the files it names on the library's private include
-  path. CMake runs with downloads and package registries off, its home inside `.kiln/`,
-  and the workspace's compilers; it reruns when an option or a file it read changes. An
-  output holding the checkout's absolute path is an error.
+  configure of a copy of `source` and puts the files it names on the library's public
+  include path. CMake runs with downloads and package registries off, its home inside
+  `.kiln/`, the workspace's compilers and none of the caller's CMake, compiler or package
+  lookup variables; it reruns when an option or a file it read changes. An output
+  holding the checkout's absolute path is an error.
+- A module depending on a plugin its own plugin doesn't list now says so, instead of an
+  internal error.
 - `.kiln/` holds a `.gitignore` of its own, so a repository needs no ignore line for it.
 - `kiln check` finds the running Kiln's `types/build.d.luau` when the workspace has none,
   so another repository's CI can check its manifests with a released Kiln.
