@@ -4,7 +4,10 @@ Each release is an annotated tag (`v0.x.0`, or `v0.x.y` for a release of
 fixes only) whose message is the entry below. Versions before 1.0 may change
 the manifest API; every entry says whether existing manifests need to change.
 
-## 0.5.0 (unreleased)
+## 0.5.0
+
+Composing workspaces, and a CMake configure as a task. Existing manifests don't need to
+change, unless the workspace file or a target file reads `config`, which is now an error.
 
 - `workspaces = { { path, layer } }` in `kiln.workspace.cluau` builds the workspaces
   inside it as part of it: their plugins and targets join, their manifests keep their
