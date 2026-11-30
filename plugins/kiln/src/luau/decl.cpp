@@ -253,6 +253,13 @@ std::string decl_set_to_json(const DeclSet& decls) {
         json tools = json::object();
         for (auto& [k, v] : w.tools)
             tools[k] = v;
+        json toolchains = json::object();
+        for (auto& [plat, tc] : w.platform_toolchains) {
+            json ptools = json::object();
+            for (auto& [k, v] : tc.tools)
+                ptools[k] = v;
+            toolchains[plat] = {{"tools", ptools}, {"exe_suffix", tc.exe_suffix}};
+        }
         json roots = json::array();
         for (auto& pr : w.plugin_roots)
             roots.push_back({{"path", pr.path}, {"layer", pr.layer}});
@@ -263,6 +270,7 @@ std::string decl_set_to_json(const DeclSet& decls) {
                           {"pools", pools},
                           {"jobs", w.jobs},
                           {"tools", tools},
+                          {"platform_toolchains", toolchains},
                           {"rules", strvec(w.rules)},
                           {"link_record", strvec(w.link_record)},
                           {"test_target", w.test_target},
@@ -453,6 +461,15 @@ bool decl_set_from_json(const std::string& s, DeclSet& out) {
             const json& tools = v.value("tools", json::object());
             for (auto tit = tools.begin(); tit != tools.end(); ++tit)
                 w.tools[tit.key()] = tit.value().get<std::string>();
+            const json& toolchains = v.value("platform_toolchains", json::object());
+            for (auto pit = toolchains.begin(); pit != toolchains.end(); ++pit) {
+                PlatformToolchainDecl tc;
+                const json& ptools = pit.value().value("tools", json::object());
+                for (auto tit = ptools.begin(); tit != ptools.end(); ++tit)
+                    tc.tools[tit.key()] = tit.value().get<std::string>();
+                tc.exe_suffix = pit.value().value("exe_suffix", "");
+                w.platform_toolchains[pit.key()] = std::move(tc);
+            }
             w.rules = to_strvec(v.value("rules", json::array()));
             w.link_record = to_strvec(v.value("link_record", json::array()));
             w.test_target = v.value("test_target", "");

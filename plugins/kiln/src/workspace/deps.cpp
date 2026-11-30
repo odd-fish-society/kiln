@@ -40,8 +40,7 @@ bool has_workspace_file(const fs::path& dir) {
 }
 
 std::string git_tool(const Workspace& ws) {
-    auto it = ws.config.tools.find("git");
-    return it == ws.config.tools.end() ? "git" : it->second;
+    return ws.config.tool_or("git", host_platform(), "git");
 }
 
 // Git runs on the store alone: every inherited GIT_* variable (GIT_DIR in a
@@ -301,8 +300,7 @@ Result<void> checkout_tree(const Workspace& ws, const fs::path& mirror, const fs
 // ---- release archives -------------------------------------------------------
 
 std::string tool_of(const Workspace& ws, const std::string& name) {
-    auto it = ws.config.tools.find(name);
-    return it == ws.config.tools.end() ? name : it->second;
+    return ws.config.tool_or(name, host_platform(), name);
 }
 
 // Each archive tool runs with its own option variables cleared (TAR_OPTIONS,

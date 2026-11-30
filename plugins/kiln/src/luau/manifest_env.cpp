@@ -1141,7 +1141,7 @@ int spec_workspace(lua_State* L) {
     luaL_checktype(L, 2, LUA_TTABLE);
     check_kiln_version(L, st);
     validate_fields(L, 2, st,
-                    {"name", "pools", "jobs", "tools", "strict_globs", "cpp_std",
+                    {"name", "pools", "jobs", "tools", "platform_toolchains", "strict_globs", "cpp_std",
                      "c_std", "env_allow", "default_config", "system_libs",
                      "plugin_roots", "rules", "link_record", "test_target", "smoke", "kiln_version",
                      "share_store", "workspaces"},
@@ -1202,6 +1202,62 @@ int spec_workspace(lua_State* L) {
             const char* v = lua_tostring(L, -1);
             if (k && v)
                 w.tools[k] = v;
+            lua_pop(L, 1);
+        }
+    }
+    lua_pop(L, 1);
+
+    // platform_toolchains: platform -> { tools = { name = "path" }, exe_suffix = "..." }.
+    lua_getfield(L, 2, "platform_toolchains");
+    if (!lua_isnil(L, -1)) {
+        const std::string site = call_site(L, st);
+        if (!lua_istable(L, -1))
+            luaL_error(L, "%s: platform_toolchains must be a table { <platform> = { tools = {...}, exe_suffix = ... } }",
+                       site.c_str());
+        lua_pushnil(L);
+        while (lua_next(L, -2) != 0) {
+            if (lua_type(L, -2) != LUA_TSTRING)
+                luaL_error(L, "%s: platform_toolchains keys must be platform names", site.c_str());
+            const std::string plat = lua_tostring(L, -2);
+            if (plat.empty() || plat.find_first_of("-:/") != std::string::npos)
+                luaL_error(L, "%s: platform_toolchains: '%s' is not a platform name (no '-', ':' or '/')",
+                           site.c_str(), plat.c_str());
+            if (!lua_istable(L, -1))
+                luaL_error(L, "%s: platform_toolchains.%s must be a table { tools = {...}, exe_suffix = ... }",
+                           site.c_str(), plat.c_str());
+            validate_fields(L, -1, st, {"tools", "exe_suffix"}, {});
+            PlatformToolchainDecl tc;
+            lua_getfield(L, -1, "exe_suffix");
+            if (!lua_isnil(L, -1)) {
+                if (lua_type(L, -1) != LUA_TSTRING)
+                    luaL_error(L, "%s: platform_toolchains.%s.exe_suffix must be a string", site.c_str(),
+                               plat.c_str());
+                tc.exe_suffix = lua_tostring(L, -1);
+                if (tc.exe_suffix.find('/') != std::string::npos)
+                    luaL_error(L, "%s: platform_toolchains.%s.exe_suffix must not hold a '/'", site.c_str(),
+                               plat.c_str());
+            }
+            lua_pop(L, 1);
+            lua_getfield(L, -1, "tools");
+            if (!lua_isnil(L, -1)) {
+                if (!lua_istable(L, -1))
+                    luaL_error(L, "%s: platform_toolchains.%s.tools must be a table { <name> = \"<path>\" }",
+                               site.c_str(), plat.c_str());
+                lua_pushnil(L);
+                while (lua_next(L, -2) != 0) {
+                    if (lua_type(L, -2) != LUA_TSTRING)
+                        luaL_error(L, "%s: platform_toolchains.%s.tools keys must be tool names", site.c_str(),
+                                   plat.c_str());
+                    const std::string name = lua_tostring(L, -2);
+                    if (lua_type(L, -1) != LUA_TSTRING || std::string(lua_tostring(L, -1)).empty())
+                        luaL_error(L, "%s: platform_toolchains.%s.tools.%s must be a non-empty string", site.c_str(),
+                                   plat.c_str(), name.c_str());
+                    tc.tools[name] = lua_tostring(L, -1);
+                    lua_pop(L, 1);
+                }
+            }
+            lua_pop(L, 1);
+            w.platform_toolchains[plat] = std::move(tc);
             lua_pop(L, 1);
         }
     }

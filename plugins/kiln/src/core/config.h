@@ -46,11 +46,20 @@ struct DependencyConfig {
     const std::string& pin() const { return is_archive() ? sha256 : commit; }
 };
 
+// The tools a platform's tasks use in place of the workspace's (`tools`), and
+// the suffix of its linked executables.
+struct PlatformToolchain {
+    std::map<std::string, std::string> tools;
+    std::string exe_suffix;
+};
+
 struct WorkspaceConfig {
     std::string name;
     std::map<std::string, int> pools;         // named concurrency caps ("link" = 2)
     int jobs = 0;                             // 0 = hardware_concurrency
     std::map<std::string, std::string> tools; // tool overrides ("glslc" = "/path/glslc")
+    std::map<std::string, PlatformToolchain> platform_toolchains; // platform -> its tools
+    std::map<std::string, std::string> tool_overrides; // `--tool`: wins over both, for every platform
     bool strict_globs = false;                // empty glob ⇒ error instead of warning
     std::string cpp_std = "c++20";            // default for modules
     std::string c_std = "c11";
@@ -65,6 +74,17 @@ struct WorkspaceConfig {
     std::string smoke_hamr;                   // script printing the hamr binary; empty = PATH
     std::vector<DependencyConfig> dependencies; // declaration order
     bool share_store = true;                  // nested: use the outermost workspace's store
+
+    // The tool `name` for a task on `platform`: the `--tool` override, then
+    // the platform's toolchain, then `tools`; nullptr when none names it.
+    const std::string* tool(const std::string& name, const std::string& platform) const;
+    // `tool`, or `fallback` when nothing names it.
+    std::string tool_or(const std::string& name, const std::string& platform, const std::string& fallback) const;
+    // A linked executable's suffix on `platform` ("" unless its toolchain sets one).
+    std::string exe_suffix(const std::string& platform) const;
 };
+
+// The platform Kiln runs on: "linux", "macos" or "windows".
+std::string host_platform();
 
 } // namespace kiln

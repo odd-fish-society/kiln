@@ -35,16 +35,6 @@ DependencyConfig to_config(const luau::DependencyDecl& d) {
 
 } // namespace
 
-std::string host_platform() {
-#if defined(_WIN32)
-    return "windows";
-#elif defined(__APPLE__)
-    return "macos";
-#else
-    return "linux";
-#endif
-}
-
 Result<std::string> find_manifest(const fs::path& dir, const std::string& stem, const fs::path& root) {
     std::error_code ec;
     if (fs::is_regular_file(dir / (stem + ".luau"), ec)) {
@@ -107,6 +97,8 @@ Result<Workspace> load_workspace(const fs::path& root) {
         ws.config.pools = w.pools;
         ws.config.jobs = w.jobs;
         ws.config.tools = w.tools;
+        for (auto& [plat, tc] : w.platform_toolchains)
+            ws.config.platform_toolchains[plat] = {tc.tools, tc.exe_suffix};
         ws.config.rules = w.rules;
         ws.config.link_record = w.link_record;
         ws.config.test_target = w.test_target;
@@ -544,7 +536,7 @@ Result<Workspace> load_workspace(const fs::path& root) {
 void apply_tool_overrides(Workspace& ws,
                           const std::vector<std::pair<std::string, std::string>>& tools) {
     for (auto& [name, path] : tools)
-        ws.config.tools[name] = path;
+        ws.config.tool_overrides[name] = path;
 }
 
 } // namespace kiln

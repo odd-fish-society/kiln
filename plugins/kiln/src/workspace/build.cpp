@@ -247,7 +247,7 @@ std::vector<std::string> expansion_deps(const luau::PluginDecl& pdecl,
 // The workspace targets producing the tool binaries this target's enabled
 // plugins pin (proto_tool, fbs_tool, a cook's `tool` param, an action's
 // tool_path): a pinned
-// `.kiln/out/<platform>-<config>/bin/<name>` is target <name>'s link output
+// `.kiln/out/<platform>-<config>/bin/<name>[<exe_suffix>]` is target <name>'s link output
 // in that config. Tools outside .kiln/out (PATH, the workspace `tools` table,
 // a test's fake script) name no target and are left to the missing-tool error.
 std::vector<TargetSpec> tool_targets(const Workspace& ws, const ResolutionResult& r) {
@@ -288,11 +288,19 @@ std::vector<TargetSpec> tool_targets(const Workspace& ws, const ResolutionResult
         if (parts.size() != 5 || parts[0] != ".kiln" || parts[1] != "out" || parts[3] != "bin")
             continue;
         auto dash = parts[2].find('-');
-        if (dash == std::string::npos || ws.targets.find(parts[4]) == ws.targets.end())
+        if (dash == std::string::npos)
             continue;
-        if (!seen.insert(parts[4] + ":" + parts[2]).second)
+        const std::string platform = parts[2].substr(0, dash);
+        std::string name = parts[4];
+        const std::string suffix = ws.config.exe_suffix(platform);
+        if (!suffix.empty() && name.size() > suffix.size() &&
+            name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0)
+            name.resize(name.size() - suffix.size());
+        if (ws.targets.find(name) == ws.targets.end())
             continue;
-        out.push_back(TargetSpec{parts[4], parts[2].substr(0, dash), parts[2].substr(dash + 1)});
+        if (!seen.insert(name + ":" + parts[2]).second)
+            continue;
+        out.push_back(TargetSpec{name, platform, parts[2].substr(dash + 1)});
     }
     return out;
 }

@@ -580,10 +580,37 @@ targets first. If that fails it exits with 1 and runs nothing. Otherwise it repl
 own process with `run` plus the user's arguments, started at the workspace root, so
 the program's output and exit code become the command's. `run` may contain
 `{workspace}` (the absolute root), `{platform}` (the host's), `{config}` (the config
-directory, such as `linux-dev`), `{bin:<target>}` (that target's binary there; an
-unknown target is an error) and `{kiln}` (Kiln's own binary). A command name must match
+directory, such as `linux-dev`), `{bin:<target>}` (that target's binary there, with the
+host's `exe_suffix`; an unknown target is an error) and `{kiln}` (Kiln's own binary). A command name must match
 `[a-z][a-z0-9-]*` and can't be one of the built-in verbs (§13). `kiln --help`, and
 `kiln run` without a name, list the commands.
+
+`platform_toolchains = { <platform> = { tools?, exe_suffix? } }` gives a platform its
+own tools and executable suffix, so one workspace builds targets for a platform that
+isn't the host's (`target { platforms = { "web" } }`, `kiln build app:web-release`) with
+that platform's compilers:
+
+```
+platform_toolchains = {
+    web = {
+        tools = { cc = "sdk/emcc", cxx = "sdk/em++", ar = "sdk/emar" },
+        exe_suffix = ".js",
+    },
+},
+```
+
+A task of a target on platform P looks a tool up in `--tool` (§13), then in
+`platform_toolchains[P].tools`, then in `tools`, then falls back to the built-in default
+(`cc`, `c++`, `ar`) or `PATH`. That covers the compiles, archives and link, `ld`,
+CMake's compilers and generator (§7.5) and the tools of rule actions (§6.8). A tool
+target a task runs is built for its own platform, the host's in practice, so it keeps
+the host's tools in the same run. A platform's tool is written like a `tools` entry: a
+path with a `/` is workspace-relative or absolute, a bare name is found on `PATH`. A
+target on P links `.kiln/out/<P>-<config>/bin/<target><exe_suffix>` (default no suffix),
+and everything naming a target's binary (`{bin:<target>}`, `kiln test`, a tool target's
+path) uses it. A platform key is a name without `-`, `:` or `/`; an entry holds only
+`tools` (name to non-empty string) and `exe_suffix` (a string without `/`), and anything
+else is an error with the file and line.
 
 The workspace's `test_target` is what `kiln test` builds and runs when no target is
 named. `smoke = { suite?, hamr? }` gives `kiln smoke` its hamr suite (default
@@ -758,8 +785,8 @@ module_sources?}`.
 
 `primary` defaults to the first input and is the task's identity, so it must be unique
 within the rule. `inputs` defaults to `{primary}`. An exec action names exactly one of
-`tool`, looked up in the workspace's `tools` table and then on `PATH` when the action is
-lowered (not finding it is an error naming the tool), or `tool_path`, a build output or
+`tool`, looked up in the target platform's `platform_toolchains` entry, the workspace's
+`tools` table and then on `PATH` when the action is lowered (not finding it is an error naming the tool), or `tool_path`, a build output or
 an absolute path. A copy has one output and no tool. Outputs, the depfile and the
 dyndep file all live under `.kiln/out/`.
 
@@ -1281,7 +1308,10 @@ keep their own objects, and the next `kiln build a b` runs no compile.
 `workspace { link_record = { "dev" } }` lists the configs (none by default) whose links
 write a **link record** for a live-code patcher, and whose compiles add the flags that
 make objects patchable (`-falign-functions=16 -fno-omit-frame-pointer
--ffunction-sections -fdata-sections`, which are part of the module variant).
+-ffunction-sections -fdata-sections`, which are part of the module variant). Only
+targets on the host platform do: a patcher runs inside the process it patches, so a
+target built for another platform (§6.2, `platform_toolchains`) writes no record and
+takes no flags in these configs.
 
 The record, `.kiln/out/<cfg>/bin/<target>.live.json`, is `{"version": 1, "build_id",
 "target", "config", "exe", "tus": [{"source", "object", "hash"}]}`: the executable's
@@ -1432,8 +1462,8 @@ The configure is kept inside the workspace and matched to the build:
   `<Package>_DIR` (their names can't be told from a tool manager's `NVM_DIR` or
   `SSL_CERT_DIR`): a package CMake finds on the system is the system's, as for any
   compile, and isn't an input.
-- The compilers are the workspace's `cc` and `cxx` tools, so the configure probes the
-  compilers the library is built with, and the config sets `CMAKE_BUILD_TYPE` (`Release`
+- The compilers are the `cc` and `cxx` tools of the target's platform (§6.2), so the
+  configure probes the compilers the library is built with, and the config sets `CMAKE_BUILD_TYPE` (`Release`
   for an optimized config, else `Debug`).
 - These settings are Kiln's; naming one of them in `options`, with or without a type, is
   an error.
@@ -1622,8 +1652,9 @@ input's plugin-relative path under `ctx.out_dir`:
 - `cook_font` runs msdf-atlas-gen to make an atlas `.png` and its metrics `.png.json`
   (params: size, charset, tool).
 
-Tools come from the workspace's `tools = { glslc = "...", basisu = "..." }`, or from
-`PATH`, or from a `tool` parameter that pins a path. The resolved tool's file hash is
+Tools come from the target platform's `platform_toolchains` entry, the workspace's
+`tools = { glslc = "...", basisu = "..." }`, or from `PATH`, or from a `tool` parameter
+that pins a path. The resolved tool's file hash is
 folded into the digest as the `tool_hash` parameter, so upgrading a tool recooks.
 
 An asset's id is BLAKE3 of the plugin name, a slash and the source's plugin-relative
@@ -1737,8 +1768,8 @@ kiln run [--config=C] [-j N] [<name> [args...]]          # a workspace command (
 kiln <name> [args...]                     # the same, for any name that isn't a built-in verb
 ```
 
-`--tool name=path` replaces (or adds) that entry of the workspace's `tools` table for
-this invocation only; `daemon` takes it too. The compilers are part of every compile's
+`--tool name=path` names that tool for this invocation only, on every platform: it wins
+over the workspace's `tools` table and its `platform_toolchains`; `daemon` takes it too. The compilers are part of every compile's
 digest, so a different compiler reruns the compiles.
 
 Kiln exits with 0 on success, 1 when a task failed, 2 for a usage or configuration

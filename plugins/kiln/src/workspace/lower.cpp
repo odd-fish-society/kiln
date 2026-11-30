@@ -266,12 +266,11 @@ std::string debug_for(const ConfigTuple& ct) {
     return (ct.config == "dev" || ct.config == "editor") ? "1" : "0";
 }
 
-// A tool named in the workspace `tools` table (its value as written), else
+// A tool the workspace names for this platform (its value as written), else
 // found on PATH (an absolute path); "" when neither has it.
 std::string tool_or_path(const LowerCtx& ctx, const std::string& name) {
-    auto it = ctx.ws->config.tools.find(name);
-    if (it != ctx.ws->config.tools.end())
-        return it->second;
+    if (const std::string* t = ctx.ws->config.tool(name, ctx.ct.platform))
+        return *t;
     return util::find_in_path(name);
 }
 
@@ -511,8 +510,7 @@ Result<void> lower_action(Scheduler& sched, LowerCtx& ctx, const std::string& pl
     if (a.kind == "exec") {
         std::string tool = a.tool_path;
         if (tool.empty()) {
-            auto tit = ctx.ws->config.tools.find(a.tool);
-            tool = tit != ctx.ws->config.tools.end() ? tit->second : util::find_in_path(a.tool);
+            tool = tool_or_path(ctx, a.tool);
             if (tool.empty())
                 return Result<void>::fail("cook rule '" + c.rule + "' in " + c.file + " requires tool '" + a.tool +
                                           "' (not found in PATH; set it in the workspace `tools` table)");
@@ -643,10 +641,9 @@ Result<void> lower_plugin(Scheduler& sched, LowerCtx& ctx, const std::string& pl
     pt.assets_path = assets_path(ctx.ct, plugin);
     std::string pdir = plugin_dir_of(ctx, plugin);
 
-    std::string cxx = ctx.ws->config.tools.count("cxx") ? ctx.ws->config.tools.at("cxx")
-                                                         : "c++";
-    std::string cc = ctx.ws->config.tools.count("cc") ? ctx.ws->config.tools.at("cc") : "cc";
-    std::string ar = ctx.ws->config.tools.count("ar") ? ctx.ws->config.tools.at("ar") : "ar";
+    const std::string cxx = ctx.ws->config.tool_or("cxx", ctx.ct.platform, "c++");
+    const std::string cc = ctx.ws->config.tool_or("cc", ctx.ct.platform, "cc");
+    const std::string ar = ctx.ws->config.tool_or("ar", ctx.ct.platform, "ar");
 
     // ---- CMake configures (before the interface) ------------------------------
     // Keyed "m:<module>" and "c:<c_library>"; their folders are public includes
@@ -1415,8 +1412,7 @@ Result<void> lower_asset_records(Scheduler& sched, LowerCtx& ctx) {
 Result<void> lower_target_tasks(Scheduler& sched, LowerCtx& ctx,
                                 const luau::TargetDecl& target) {
     std::string cfg = ctx.ct.name();
-    std::string cxx = ctx.ws->config.tools.count("cxx") ? ctx.ws->config.tools.at("cxx")
-                                                         : "c++";
+    const std::string cxx = ctx.ws->config.tool_or("cxx", ctx.ct.platform, "c++");
 
     // ---- link ----------------------------------------------------------------
     {
@@ -1475,13 +1471,12 @@ Result<void> lower_target_tasks(Scheduler& sched, LowerCtx& ctx,
 
         std::map<std::string, std::string> params;
         params["tool"] = cxx;
-        params["out"] = ".kiln/out/" + cfg + "/bin/" + target.name;
+        params["out"] = ".kiln/out/" + cfg + "/bin/" + target.name + ctx.ws->config.exe_suffix(ctx.ct.platform);
         // `tools.ld` names the linker binary (a Clang driver's --ld-path) and
         // keys the link on its content, like the driver.
-        auto ld = ctx.ws->config.tools.find("ld");
-        if (ld != ctx.ws->config.tools.end()) {
-            params["linker"] = ld->second;
-            params["linker_hash"] = ctx.toolchain->fingerprint(ld->second, ctx.ws->root, false);
+        if (const std::string* ld = ctx.ws->config.tool("ld", ctx.ct.platform)) {
+            params["linker"] = *ld;
+            params["linker_hash"] = ctx.toolchain->fingerprint(*ld, ctx.ws->root, false);
         }
         set_indexed(params, "obj", objs);
         set_indexed(params, "archive", archives);

@@ -1110,3 +1110,25 @@ Resolving which plugins are enabled needs every plugin's header, so the first ex
 of each tolerates a missing dependency and the enabled plugins' are fetched and expanded
 again; an expansion missing one is never cached. `kiln fetch` still fetches everything,
 for CI's warm-up and for working offline.
+
+## Building for another platform
+
+A workspace can name a platform's own tools and executable suffix
+(`platform_toolchains`, spec §6.2), so one run builds a target for a platform that
+isn't the host's (Emscripten's `web`) with that platform's compilers while the tool
+targets its tasks run build for the host with the host's. The platform is already in
+every task's ConfigTuple and the tools' fingerprints are in every compile's and link's
+digest, so the two never share a task; what was missing was choosing the tools per
+task instead of per workspace. Lookup goes `--tool`, then the platform's entry, then
+`tools`: `--tool` stays what it was, a one-run override that wins everywhere, rather
+than gaining a platform syntax nobody has asked for.
+
+The suffix exists because a platform's binaries are named by their kind (`emcc -o
+app.js` writes the loader a page or `node` runs, and `app.wasm` beside it). Kiln
+doesn't know what the suffix means, and lists only `bin/<target><suffix>` as the link's
+output.
+
+Link records stay with host binaries. A live patcher runs in the process it patches,
+and the record's build id is read from a 64-bit ELF, which a WebAssembly module isn't;
+the alternative, a per-platform `link_record`, would describe something no patcher can
+use.

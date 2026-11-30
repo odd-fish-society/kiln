@@ -101,7 +101,10 @@ Result<int> cmd_test(const fs::path& root, const std::string& target_in, int job
         }
         root_path = *found;
     }
-    fs::path bin = root_path / ".kiln" / "out" / cfg / "bin" / name;
+    std::string exe = name;
+    if (auto ws = load_workspace(root_path); ws.ok())
+        exe += ws->config.exe_suffix(cfg.substr(0, cfg.find('-')));
+    fs::path bin = root_path / ".kiln" / "out" / cfg / "bin" / exe;
     std::printf("kiln: running %s\n", bin.string().c_str());
     std::fflush(stdout);
     return Result<int>::success(run_process(bin));

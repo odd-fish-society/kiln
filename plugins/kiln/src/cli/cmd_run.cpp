@@ -51,7 +51,7 @@ Result<std::string> expand(const std::string& arg, const Workspace& ws, const st
             const std::string t = tok.substr(4);
             if (!ws.targets.count(t))
                 return Result<std::string>::fail("{bin:" + t + "}: no target '" + t + "'");
-            out += (ws.root / ".kiln" / "out" / cfg_dir / "bin" / t).string();
+            out += (ws.root / ".kiln" / "out" / cfg_dir / "bin" / (t + ws.config.exe_suffix(host_platform()))).string();
         } else {
             return Result<std::string>::fail("unknown token {" + tok + "} in '" + arg +
                                              "' (known: {workspace} {platform} {config} {bin:<target>} {kiln})");

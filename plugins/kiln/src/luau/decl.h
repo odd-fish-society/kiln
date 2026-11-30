@@ -201,11 +201,18 @@ struct PluginRootDecl {
     std::string dependency;
 };
 
+// `platform_toolchains = { <platform> = { tools = {...}, exe_suffix = "..." } }`.
+struct PlatformToolchainDecl {
+    std::map<std::string, std::string> tools;
+    std::string exe_suffix;
+};
+
 struct WorkspaceDecl {
     std::string name;
     std::map<std::string, int> pools;
     int jobs = 0;
     std::map<std::string, std::string> tools;
+    std::map<std::string, PlatformToolchainDecl> platform_toolchains;
     bool strict_globs = false;
     std::string cpp_std = "c++20";
     std::string c_std = "c11";

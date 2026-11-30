@@ -62,11 +62,10 @@ Result<fs::path> find_workspace_root(const fs::path& start);
 // plugins/*/plugin.build.cluau.
 Result<Workspace> load_workspace(const fs::path& root);
 
-// `--tool <name>=<path>`: each entry replaces (or adds) that entry of the
-// workspace's `tools` table for this invocation only.
+// `--tool <name>=<path>`: each entry names that tool for this invocation
+// only, on every platform (over `tools` and `platform_toolchains`).
 void apply_tool_overrides(Workspace& ws,
                           const std::vector<std::pair<std::string, std::string>>& tools);
 
-std::string host_platform();
 
 } // namespace kiln

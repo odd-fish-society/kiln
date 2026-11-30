@@ -116,6 +116,13 @@ export type TargetSpec = {
     pack: { tags: { string? } }?,
 }
 
+export type PlatformToolchainSpec = {
+    -- name -> path, like the workspace `tools` table: cc, cxx, ar, ld, ...
+    tools: { [string]: string }?,
+    -- Appended to a target's binary: .kiln/out/<platform>-<config>/bin/<target><exe_suffix>.
+    exe_suffix: string?,
+}
+
 export type PluginRootSpec = {
     path: string,
     layer: string?,
@@ -126,6 +133,9 @@ export type WorkspaceSpec = {
     pools: { [string]: number }?,
     jobs: number?,
     tools: { [string]: string }?,
+    -- A platform's own tools (they win over `tools` for its targets' tasks;
+    -- `--tool` wins over both) and the suffix of its linked executables.
+    platform_toolchains: { [string]: PlatformToolchainSpec }?,
     strict_globs: boolean?,
     cpp_std: string?,
     c_std: string?,
@@ -239,7 +249,7 @@ export type RuleCtx = {
 export type Action = {
     primary: string?, -- default: inputs[1]; unique per rule
     kind: string?, -- "exec" | "copy"
-    tool: string?, -- a tool name: the workspace `tools` table, else PATH
+    tool: string?, -- a tool name: the platform's toolchain, the workspace `tools` table, else PATH
     tool_path: string?, -- or a path (a build output, or absolute)
     args: { string }?,
     env: { [string]: string }?,
