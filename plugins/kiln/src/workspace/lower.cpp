@@ -19,6 +19,8 @@ namespace kiln {
 
 namespace {
 
+bool is_c_source(const std::string& src) { return src.size() >= 2 && src.compare(src.size() - 2, 2, ".c") == 0; }
+
 std::string cfg_name(const ConfigTuple& ct) { return ct.name(); }
 
 void set_indexed(std::map<std::string, std::string>& params, const std::string& prefix,
@@ -330,6 +332,23 @@ Result<CMakeConfigureLowered> lower_cmake_configure(Scheduler& sched, LowerCtx& 
     params["cxx_hash"] = ctx.toolchain->fingerprint(cxx, ctx.ws->root, true);
     for (auto& [k, v] : c.options)
         params["option." + k] = v;
+    for (auto& k : c.path_options)
+        params["path_option." + k] = "1";
+    // A dependency's tree is fixed at its pin, so the pin of each one the
+    // configure reads (its source, a dep: option) stands for the tree: moving
+    // it reruns the configure even where CMakeLists.txt didn't change.
+    std::vector<std::string> named = {c.source};
+    for (auto& k : c.path_options)
+        named.push_back(c.options.at(k));
+    for (auto& p : named) {
+        const std::string prefix = ".kiln/deps/";
+        if (!util::starts_with(p, prefix))
+            continue;
+        const std::string name = p.substr(prefix.size(), p.find('/', prefix.size()) - prefix.size());
+        for (auto& d : ctx.ws->config.dependencies)
+            if (d.name == name)
+                params["dependency." + name] = d.source() + " " + d.pin();
+    }
     set_indexed(params, "output", c.outputs);
     set_indexed(params, "entry", c.entries);
     // The folders' variant leaves the compilers' identity out, like the
@@ -960,6 +979,8 @@ Result<void> lower_plugin(Scheduler& sched, LowerCtx& ctx, const std::string& pl
             // objects (their paths name the module).
             settings["module"] = plugin + "/" + m.name;
             settings["std"] = m.cpp_std.empty() ? ctx.ws->config.cpp_std : m.cpp_std;
+            if (std::any_of(m.sources.begin(), m.sources.end(), is_c_source))
+                settings["c_std"] = m.c_std.empty() ? ctx.ws->config.c_std : m.c_std;
             settings["opt"] = opt_for(ctx.ct);
             settings["debug"] = debug_for(ctx.ct);
             settings["live"] = live::is_live_config(ctx.ws->config, ctx.ct) ? "1" : "0";
@@ -1022,13 +1043,17 @@ Result<void> lower_plugin(Scheduler& sched, LowerCtx& ctx, const std::string& pl
         }
 
         for (auto& src : m.sources) {
+            // A .c source compiles as C, as in a c_library; the precompiled
+            // header is the C++ files' only.
+            const bool is_c = is_c_source(src);
             std::string obj = ".kiln/out/" + cfg_name(ctx.ct) + "/obj/" + plugin + "/" + mdir +
                               "/" + obj_path(src, pdir);
             std::map<std::string, std::string> params;
-            params["std"] = m.cpp_std.empty() ? ctx.ws->config.cpp_std : m.cpp_std;
+            params["std"] = is_c ? (m.c_std.empty() ? ctx.ws->config.c_std : m.c_std)
+                                 : (m.cpp_std.empty() ? ctx.ws->config.cpp_std : m.cpp_std);
             params["opt"] = opt_for(ctx.ct);
             params["debug"] = debug_for(ctx.ct);
-            params["tool"] = cxx;
+            params["tool"] = is_c ? cc : cxx;
             params["out"] = obj;
             params["depfile"] = obj + ".d";
             set_indexed(params, "include", sorted_uniq(includes));
@@ -1037,13 +1062,13 @@ Result<void> lower_plugin(Scheduler& sched, LowerCtx& ctx, const std::string& pl
             set_indexed(params, "flag", m.flags);
 
             std::vector<TaskId> deps = iface_deps;
-            if (pch_task) {
+            if (pch_task && !is_c) {
                 deps.push_back(*pch_task);
                 params["pch"] = pch_include_path;
             }
 
-            TaskDecl d = make_task(ctx, "compile_cpp", src, params, {src}, deps, {obj}, "",
-                                   mvariant);
+            TaskDecl d = make_task(ctx, is_c ? "compile_c" : "compile_cpp", src, params, {src}, deps,
+                                   {obj}, "", mvariant);
             auto id = d.id;
             KILN_TRY(void_result(sched.add(std::move(d))));
             pt.compiles.push_back(id);

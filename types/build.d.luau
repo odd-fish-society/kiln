@@ -57,6 +57,7 @@ export type ModuleSpec = {
     platforms: { string? }?,
     configs: { string? }?,
     cpp_std: string?,
+    c_std: string?, -- for the module's .c sources (else the workspace's)
     pch: string?,
     syslibs: { string? }?,
     public_syslibs: { string? }?,
@@ -177,11 +178,16 @@ export type ExtendSpec = {
 }
 
 -- `dependency "name" { ... }` (workspace manifest only): a repository Kiln
--- fetches at `commit` into the store and links at .kiln/deps/<name>, which
--- manifests reach as "dep:<name>/<path>" (spec §6.9).
+-- fetches at `commit`, or a release archive it fetches and checks against
+-- `sha256`, into the store and links at .kiln/deps/<name>, which manifests
+-- reach as "dep:<name>/<path>" (spec §6.9).
 export type DependencySpec = {
-    git: string,
-    commit: string, -- the full 40-digit commit id
+    git: string?,
+    commit: string?, -- the full 40-digit commit id
+    archive: string?, -- a URL or a workspace-relative path
+    sha256: string?, -- the archive's, 64 lowercase hex digits
+    strip: number?, -- leading folders the link skips (default 0)
+    format: string?, -- tar, tar.gz, tgz, tar.xz, tar.bz2 or zip; else from the name
 }
 
 -- `command "name" { ... }` (workspace manifest only): `kiln <name> [args]`

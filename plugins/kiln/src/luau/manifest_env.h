@@ -38,6 +38,11 @@ struct ManifestEnvOptions {
     // The workspace's declared dependencies: `dep:<name>/...` paths resolve to
     // .kiln/deps/<name>/..., and any other name is an error.
     std::set<std::string> dependencies;
+    // A build's first expansion of every plugin (enabled or not): a dep: path
+    // into a dependency that isn't fetched yet is recorded in the DeclSet's
+    // `missing_dependencies` (a glob into it matches nothing) instead of
+    // failing, so only what the enabled plugins name is fetched.
+    bool tolerate_missing_dependencies = false;
     // The run's glob results (optional): globs are walked once per run.
     class GlobCache* glob_cache = nullptr;
     uint64_t interrupt_budget = 50000000;

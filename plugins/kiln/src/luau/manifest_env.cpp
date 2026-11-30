@@ -132,6 +132,16 @@ std::string dep_path(lua_State* L, EvalState* st, const std::string& p) {
         luaL_error(L, "%s: '%s' names dependency '%s', which kiln.workspace.cluau doesn't declare",
                    call_site(L, st).c_str(), p.c_str(), name.c_str());
     const std::string base = ".kiln/deps/" + name;
+    if (st->opts.tolerate_missing_dependencies) {
+        std::error_code ec;
+        if (!fs::is_directory(st->opts.workspace_root / base, ec)) {
+            auto& missing = st->decls.missing_dependencies;
+            if (std::find(missing.begin(), missing.end(), name) == missing.end()) {
+                missing.push_back(name);
+                std::sort(missing.begin(), missing.end());
+            }
+        }
+    }
     const std::string tail = slash == std::string::npos ? "" : rest.substr(slash + 1);
     const std::string ws_rel = tail.empty() ? base : util::norm(base + "/" + tail);
     if (ws_rel != base && !util::starts_with(ws_rel, base + "/"))
@@ -374,9 +384,18 @@ int glob_impl(lua_State* L) {
             luaL_error(L, "%s: glob '%s' leaves the dependency's tree", call_site(L, st).c_str(), pattern);
         root = st->opts.workspace_root / dir_rel;
         std::error_code ec;
-        if (!fs::is_directory(root, ec))
+        if (!fs::is_directory(root, ec)) {
+            // Recorded by dep_path; the expansion is redone once it's fetched.
+            if (st->opts.tolerate_missing_dependencies) {
+                FileSetUD ud;
+                ud.fs.pattern = pattern;
+                ud.dir_rel = dir_rel;
+                push_fileset(L, &ud);
+                return 1;
+            }
             luaL_error(L, "%s: dependency '%s' isn't fetched yet (`kiln fetch`, or any `kiln build`, fetches it)",
                        call_site(L, st).c_str(), rest.substr(0, slash).c_str());
+        }
     }
     auto res = st->opts.glob_cache ? st->opts.glob_cache->glob(root, sub) : glob(root, sub);
     if (!res.ok())
@@ -599,7 +618,15 @@ CMakeConfigureDecl read_cmake_configure(lua_State* L, int idx, EvalState* st, co
             if (lua_type(L, -1) != LUA_TSTRING)
                 luaL_error(L, "%s: cmake_configure option %s must be a string (CMake's booleans are \"ON\" and \"OFF\")",
                            what.c_str(), key.c_str());
-            c.options[key] = lua_tostring(L, -1);
+            // A dep: value names a folder of a dependency: kept workspace-
+            // relative here, made absolute when CMake runs.
+            const std::string value = lua_tostring(L, -1);
+            if (util::starts_with(value, "dep:")) {
+                c.options[key] = dep_path(L, st, value);
+                c.path_options.push_back(key);
+            } else {
+                c.options[key] = value;
+            }
             lua_pop(L, 1);
         }
     }
@@ -645,7 +672,7 @@ int spec_module(lua_State* L) {
     luaL_checktype(L, 2, LUA_TTABLE);
     validate_fields(L, 2, st,
                     {"sources", "exclude", "public_includes", "private_includes", "public_defines",
-                     "private_defines", "deps", "platforms", "configs", "cpp_std", "pch",
+                     "private_defines", "deps", "platforms", "configs", "cpp_std", "c_std", "pch",
                      "syslibs", "public_syslibs", "public_link_flags", "flags", "embed",
                      "cmake_configure"},
                     {});
@@ -686,6 +713,7 @@ int spec_module(lua_State* L) {
     m.configs = get_strvec_field(L, 2, "configs");
     bool present = false;
     m.cpp_std = get_string_field(L, 2, "cpp_std", false, present);
+    m.c_std = get_string_field(L, 2, "c_std", false, present);
     m.pch = get_string_field(L, 2, "pch", false, present);
     if (!m.pch.empty()) {
         std::string ws_rel = manifest_path(L, st, m.pch);
@@ -1313,19 +1341,57 @@ int decl_dependency(lua_State* L) {
 int spec_dependency(lua_State* L) {
     EvalState* st = state_from(L);
     luaL_checktype(L, 2, LUA_TTABLE);
-    validate_fields(L, 2, st, {"git", "commit"}, {});
+    validate_fields(L, 2, st, {"git", "commit", "archive", "sha256", "strip", "format"}, {});
     if (st->decls.dependencies.empty())
         luaL_error(L, "internal: dependency spec without declaration");
     auto& d = st->decls.dependencies.back();
-    bool present = false;
-    d.git = get_string_field(L, 2, "git", true, present);
-    d.commit = get_string_field(L, 2, "commit", true, present);
-    bool hex = d.commit.size() == 40;
-    for (char c : d.commit)
-        hex = hex && ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'));
-    if (!hex)
-        luaL_error(L, "%s: dependency '%s': commit must be a full commit id (40 lowercase hex digits), not '%s'",
-                   d.file.c_str(), d.name.c_str(), d.commit.c_str());
+    bool has_git = false, has_commit = false, has_archive = false, has_sha = false, present = false;
+    d.git = get_string_field(L, 2, "git", false, has_git);
+    d.commit = get_string_field(L, 2, "commit", false, has_commit);
+    d.archive = get_string_field(L, 2, "archive", false, has_archive);
+    d.sha256 = get_string_field(L, 2, "sha256", false, has_sha);
+    d.format = get_string_field(L, 2, "format", false, present);
+    auto is_hex = [](const std::string& v, size_t n) {
+        bool ok = v.size() == n;
+        for (char c : v)
+            ok = ok && ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'));
+        return ok;
+    };
+    if ((has_git || has_commit) == (has_archive || has_sha))
+        luaL_error(L, "%s: dependency '%s' is a git commit { git, commit } or a release archive { archive, sha256 }",
+                   d.file.c_str(), d.name.c_str());
+    if (has_git || has_commit) {
+        if (!has_git || !has_commit)
+            luaL_error(L, "%s: dependency '%s' needs both `git` and `commit`", d.file.c_str(), d.name.c_str());
+        lua_getfield(L, 2, "strip");
+        const bool strip = !lua_isnil(L, -1);
+        lua_pop(L, 1);
+        if (strip || present)
+            luaL_error(L, "%s: dependency '%s': `strip` and `format` are for an archive", d.file.c_str(),
+                       d.name.c_str());
+        if (!is_hex(d.commit, 40))
+            luaL_error(L, "%s: dependency '%s': commit must be a full commit id (40 lowercase hex digits), not '%s'",
+                       d.file.c_str(), d.name.c_str(), d.commit.c_str());
+        return 0;
+    }
+    if (!has_archive || !has_sha)
+        luaL_error(L, "%s: dependency '%s' needs both `archive` and `sha256`", d.file.c_str(), d.name.c_str());
+    if (!is_hex(d.sha256, 64))
+        luaL_error(L, "%s: dependency '%s': sha256 must be 64 lowercase hex digits, not '%s'", d.file.c_str(),
+                   d.name.c_str(), d.sha256.c_str());
+    static const char* formats[] = {"tar", "tar.gz", "tgz", "tar.xz", "tar.bz2", "zip"};
+    if (present && std::find_if(std::begin(formats), std::end(formats),
+                                [&](const char* f) { return d.format == f; }) == std::end(formats))
+        luaL_error(L, "%s: dependency '%s': format '%s' isn't one of tar, tar.gz, tgz, tar.xz, tar.bz2, zip",
+                   d.file.c_str(), d.name.c_str(), d.format.c_str());
+    lua_getfield(L, 2, "strip");
+    if (!lua_isnil(L, -1)) {
+        if (!lua_isnumber(L, -1) || lua_tonumber(L, -1) < 0 || lua_tonumber(L, -1) != double(lua_tointeger(L, -1)))
+            luaL_error(L, "%s: dependency '%s': strip must be a whole number of folders, 0 or more", d.file.c_str(),
+                       d.name.c_str());
+        d.strip = static_cast<int>(lua_tointeger(L, -1));
+    }
+    lua_pop(L, 1);
     return 0;
 }
 

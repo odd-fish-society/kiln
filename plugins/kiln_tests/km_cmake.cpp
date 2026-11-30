@@ -481,3 +481,66 @@ TEST_CASE("KM.9 links in the source, a configure asking git, a path after a flag
         CHECK(run_bin(ws, "app") == 9);
     }
 }
+
+TEST_CASE("KM.10 a dep: option names another dependency's folder; moving either pin reruns the configure" *
+          hamr::test::skip(kNoCMake)) {
+    TempDir tmp;
+    auto commit = [&](const fs::path& repo) {
+        if (!fs::exists(repo / ".git"))
+            sh(repo, {"git", "init", "-q"});
+        sh(repo, {"git", "add", "."});
+        sh(repo, {"git", "commit", "-q", "-m", "c"});
+        std::string head;
+        sh(repo, {"git", "rev-parse", "HEAD"}, &head);
+        return std::string(kiln::util::trim(head));
+    };
+    // EXTRA comes from the other dependency's header, read through OTHER_DIR.
+    auto proj = tmp.path / "proj";
+    write_tree(proj, project_files("file(STRINGS \"${OTHER_DIR}/version.h\" line REGEX \"OTHER \")\n"
+                                   "string(REGEX REPLACE \".*OTHER ([0-9]+).*\" \"\\\\1\" EXTRA \"${line}\")\n"));
+    auto other = tmp.path / "other";
+    write_tree(other, {{"include/version.h", "#define OTHER 5\n"}});
+    std::string proj_at = commit(proj), other_at = commit(other);
+    auto ws = tmp.path / "ws";
+    auto write_ws = [&] {
+        write_tree(ws, workspace("dep:proj", "VALUE = \"30\", OTHER_DIR = \"dep:other/include\"", "",
+                                 " }\ndependency \"proj\" { git = \"" + proj.string() + "\", commit = \"" + proj_at +
+                                     "\" }\ndependency \"other\" { git = \"" + other.string() + "\", commit = \"" +
+                                     other_at + "\""));
+        write_tree(ws, {{"plugins/app/src/main.cpp", "#include \"config.h\"\nint main() { return VALUE + EXTRA; }\n"}});
+    };
+    write_ws();
+    auto r = run_kiln(ws, build({"app"}));
+    INFO(r.out);
+    REQUIRE(r.code == 0);
+    CHECK(run_bin(ws, "app") == 35);
+    auto again = run_kiln(ws, build({"app"}));
+    REQUIRE(again.code == 0);
+    CHECK(count_executed(again.out) == 0);
+
+    // The other dependency moves: no file the configure lists changed, but
+    // its pin did.
+    write_tree(other, {{"include/version.h", "#define OTHER 6\n"}});
+    other_at = commit(other);
+    write_ws();
+    auto moved = run_kiln(ws, build({"app"}));
+    REQUIRE(moved.code == 0);
+    CHECK(count_configures(moved.out) == 2); // the module's and the c_library's
+    CHECK(run_bin(ws, "app") == 36);
+
+    // The source moves with CMakeLists.txt unchanged: the configure reruns.
+    write_tree(proj, {{"config.h.in", "#define VALUE (@VALUE@ + 10)\n#define EXTRA @EXTRA@\n#cmakedefine FAST\n"}});
+    proj_at = commit(proj);
+    write_ws();
+    auto source = run_kiln(ws, build({"app"}));
+    REQUIRE(source.code == 0);
+    CHECK(count_configures(source.out) == 2);
+    CHECK(run_bin(ws, "app") == 46);
+
+    // A dep: option naming nothing declared is an error at the manifest.
+    write_tree(ws, workspace("dep:proj", "OTHER_DIR = \"dep:nope/include\"", "",
+                             " }\ndependency \"proj\" { git = \"" + proj.string() + "\", commit = \"" + proj_at + "\""));
+    auto bad = run_kiln(ws, build({"app"}));
+    CHECK(bad.code != 0);
+    CHECK(bad.out.find("names dependency 'nope'") != std::string::npos);
+}

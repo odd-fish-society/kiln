@@ -155,8 +155,12 @@ std::string spec_key(const BuildOptions& opts, const Workspace& ws, const Target
            pick_config(opts, ws, tit->second, spec);
 }
 
+// Fetches the named dependencies and links them (a build's lazy fetch).
+using DependencyFetch = std::function<Result<void>(const std::vector<std::string>&)>;
+
 Result<ResolutionResult> resolve_one(const BuildOptions& opts, const Workspace& ws,
-                                     const TargetSpec& spec, ExpansionMemo* memo = nullptr) {
+                                     const TargetSpec& spec, ExpansionMemo* memo = nullptr,
+                                     const DependencyFetch* fetch = nullptr) {
     auto tit = ws.targets.find(spec.name);
     if (tit == ws.targets.end()) {
         std::string avail;
@@ -179,21 +183,42 @@ Result<ResolutionResult> resolve_one(const BuildOptions& opts, const Workspace& 
         features[k] = v;
 
     // ---- Pass A: expand every plugin manifest (resolution needs headers). ----
+    // With a fetcher, a dependency is fetched only when an enabled plugin's
+    // manifest names it: the first expansion tolerates unfetched ones, and
+    // once the enabled set is known its plugins' are fetched and the
+    // expansion redone. A last strict round reports one still missing.
     ResolutionResult r;
     r.target = target;
-    for (auto& plugin : ws.plugins) {
-        auto exp = expand_plugin(ws, plugin, platform, config, features, memo);
-        if (!exp.ok())
-            return Result<ResolutionResult>::fail(exp.error);
-        r.plugin_decls[plugin] = *exp->decls.plugin;
-        r.exps[plugin] = std::move(*exp);
+    Result<ResolvedPlugins> resolved = Result<ResolvedPlugins>::fail("");
+    for (int round = 0;; ++round) {
+        const bool tolerant = fetch && round < 2;
+        r.plugin_decls.clear();
+        r.exps.clear();
+        for (auto& plugin : ws.plugins) {
+            auto exp = expand_plugin(ws, plugin, platform, config, features, memo, tolerant);
+            if (!exp.ok())
+                return Result<ResolutionResult>::fail(exp.error);
+            r.plugin_decls[plugin] = *exp->decls.plugin;
+            r.exps[plugin] = std::move(*exp);
+        }
+        resolved = resolve_enabled(r.plugin_decls, target, platform, config, opts.enable_plugins,
+                                   opts.disable_plugins);
+        if (!resolved.ok())
+            return Result<ResolutionResult>::fail(resolved.error);
+        std::set<std::string> missing;
+        for (auto& plugin : resolved->enabled)
+            for (auto& d : r.exps[plugin].decls.missing_dependencies)
+                missing.insert(d);
+        if (missing.empty() || !tolerant)
+            break;
+        if (round == 0) {
+            auto f = (*fetch)(std::vector<std::string>(missing.begin(), missing.end()));
+            if (!f.ok())
+                return Result<ResolutionResult>::fail(f.error);
+        }
     }
 
     // ---- Resolution + closure + cycles ---------------------------------------
-    auto resolved = resolve_enabled(r.plugin_decls, target, platform, config,
-                                    opts.enable_plugins, opts.disable_plugins);
-    if (!resolved.ok())
-        return Result<ResolutionResult>::fail(resolved.error);
     {
         auto c = check_dep_closure(r.plugin_decls, *resolved, target);
         if (!c.ok())
@@ -347,6 +372,7 @@ struct RunState {
     FileHashCache hashes;
     ToolchainProbes toolchain;
     ExpansionMemo expansions;
+    DependencyFetch fetch; // the lazy fetch of what enabled plugins name (empty: none)
 };
 
 // One target of the run: resolved, then lowered at its level.
@@ -370,7 +396,7 @@ Result<size_t> plan_target(const BuildOptions& opts, const Workspace& ws, const 
         for (size_t i = 0; i < plan.size(); ++i)
             if (plan[i].key == key)
                 return Result<size_t>::success(i);
-    auto rres = resolve_one(opts, ws, spec, &run.expansions);
+    auto rres = resolve_one(opts, ws, spec, &run.expansions, run.fetch ? &run.fetch : nullptr);
     if (!rres.ok())
         return Result<size_t>::fail(rres.error);
     std::string key = rres->target.name + ":" + rres->ct.name();
@@ -744,13 +770,14 @@ Result<BuildOutcome> run_build(const BuildOptions& opts, console::Renderer& rend
             return Result<BuildOutcome>::fail(found.error);
         root = *found;
     }
-    // Declared dependencies are fetched and linked before anything evaluates
-    // a manifest that globs into them, and a workspace included from one is
-    // read once it is there.
+    // A workspace included from a dependency is fetched and read first; the
+    // other dependencies are linked when the store has them and fetched once
+    // an enabled plugin's manifest names them (resolve_one).
     std::vector<std::string> dep_warnings;
     deps::SyncOptions so;
     so.overrides = opts.dependencies;
     so.note = [&](const std::string& line) { renderer.note(line); };
+    so.lazy = true;
     deps::SyncResult synced;
     auto ws = deps::load_synced(root, so, &synced);
     if (!ws.ok())
@@ -787,6 +814,17 @@ Result<BuildOutcome> run_build(const BuildOptions& opts, console::Renderer& rend
     if (auto o = run.hashes.open(); !o.ok())
         return Result<BuildOutcome>::fail(o.error);
     register_expand_rule(*ws, run.expansions);
+    run.fetch = [&](const std::vector<std::string>& names) -> Result<void> {
+        deps::SyncOptions now = so;
+        now.fetch.insert(names.begin(), names.end());
+        auto r = deps::sync(*ws, now);
+        if (!r.ok())
+            return Result<void>::fail(r.error);
+        for (auto& w : r->warnings)
+            if (std::find(outcome.warnings.begin(), outcome.warnings.end(), w) == outcome.warnings.end())
+                outcome.warnings.push_back(w);
+        return Result<void>::success();
+    };
 
     // ---- plan: every target of the run, with its tools and companions -------
     std::vector<PlannedTarget> plan;

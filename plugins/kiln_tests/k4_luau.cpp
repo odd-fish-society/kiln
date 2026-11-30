@@ -316,12 +316,12 @@ TEST_CASE("K4.11 unknown fields: error with did-you-mean; sealed warns once") {
     write_tree(w.root, {
         {"plugins/p/src/a.cpp", ""},
         {"plugins/p/plugin.build.cluau",
-         "plugin \"p\" {}\nmodule \"m\" { sources = glob(\"src/*.cpp\"), cp_std = \"x\" }\n"},
+         "plugin \"p\" {}\nmodule \"m\" { sources = glob(\"src/*.cpp\"), cppstd = \"x\" }\n"},
     });
     auto r4 = luau::evaluate_file(w.root / "plugins/p/plugin.build.cluau",
                                   plugin_opts(w.root, "p"));
     REQUIRE(!r4.ok());
-    CHECK(r4.error.find("cp_std") != std::string::npos);
+    CHECK(r4.error.find("cppstd") != std::string::npos);
     CHECK(r4.error.find("cpp_std") != std::string::npos);
 }
 

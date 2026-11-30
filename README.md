@@ -22,8 +22,8 @@ add your own without changing Kiln.
 Releases are a single binary for Linux x86-64, with the standard rules built in:
 
 ```sh
-curl -fsSL https://github.com/odd-fish-society/kiln/releases/download/v0.6.1/kiln-v0.6.1-linux-x86_64.tar.gz | tar -xz
-./kiln-v0.6.1-linux-x86_64/bin/kiln --version
+curl -fsSL https://github.com/odd-fish-society/kiln/releases/download/v0.7.0/kiln-v0.7.0-linux-x86_64.tar.gz | tar -xz
+./kiln-v0.7.0-linux-x86_64/bin/kiln --version
 ```
 
 In a GitHub Actions workflow, the `setup-kiln` action installs a release, checks its
@@ -31,9 +31,9 @@ checksum, puts `kiln` on the `PATH` and caches your workspace's dependency store
 runs:
 
 ```yaml
-- uses: odd-fish-society/kiln/.github/actions/setup-kiln@v0.6.1
+- uses: odd-fish-society/kiln/.github/actions/setup-kiln@v0.7.0
   with:
-    version: 0.6.1
+    version: 0.7.0
 ```
 
 To build from source:
@@ -301,6 +301,20 @@ it (a library checked out as a submodule, say) share its store, so they don't do
 again. Kiln never writes outside the workspace for this, not even to your home folder.
 To work on a dependency alongside your project, point Kiln at your own clone for a run:
 `kiln build game --dependency luau=../luau`.
+
+A project whose release holds files its repository doesn't (SQLite's amalgamation, say)
+can be pinned as a release archive by its SHA-256 instead:
+
+```cluau
+dependency "sqlite" {
+    archive = "https://sqlite.org/2026/sqlite-amalgamation-3540100.zip",
+    sha256 = "0a9c8e34352dad46006aa82836d5383bff9dc6bc9ce5a60553c05aa30e6ad1f9",
+    strip = 1, // link the archive's one top folder
+}
+```
+
+A build fetches only the dependencies the plugins it enables use; `kiln fetch` fetches
+them all.
 
 ### Building other workspaces as part of yours
 

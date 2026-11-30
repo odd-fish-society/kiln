@@ -27,8 +27,9 @@ json cmake_to_json(const CMakeConfigureDecl& c) {
     json options = json::object();
     for (auto& [k, v] : c.options)
         options[k] = v;
-    return {{"source", c.source}, {"options", options}, {"outputs", strvec(c.outputs)},
-            {"entries", strvec(c.entries)}, {"inputs", strvec(c.inputs)}};
+    return {{"source", c.source},           {"options", options},
+            {"path_options", strvec(c.path_options)}, {"outputs", strvec(c.outputs)},
+            {"entries", strvec(c.entries)},         {"inputs", strvec(c.inputs)}};
 }
 
 void cmake_from_json(const json& v, std::optional<CMakeConfigureDecl>& out) {
@@ -40,6 +41,7 @@ void cmake_from_json(const json& v, std::optional<CMakeConfigureDecl>& out) {
     const json& options = j.value("options", json::object());
     for (auto it = options.begin(); it != options.end(); ++it)
         c.options[it.key()] = it.value().get<std::string>();
+    c.path_options = to_strvec(j.value("path_options", json::array()));
     c.outputs = to_strvec(j.value("outputs", json::array()));
     c.entries = to_strvec(j.value("entries", json::array()));
     c.inputs = to_strvec(j.value("inputs", json::array()));
@@ -156,6 +158,7 @@ std::string decl_set_to_json(const DeclSet& decls) {
                         {"platforms", strvec(m.platforms)},
                         {"configs", strvec(m.configs)},
                         {"cpp_std", m.cpp_std},
+                        {"c_std", m.c_std},
                         {"pch", m.pch},
                         {"syslibs", strvec(m.syslibs)},
                         {"public_syslibs", strvec(m.public_syslibs)},
@@ -279,7 +282,9 @@ std::string decl_set_to_json(const DeclSet& decls) {
     if (!decls.dependencies.empty()) {
         json deps = json::array();
         for (auto& d : decls.dependencies)
-            deps.push_back({{"name", d.name}, {"git", d.git}, {"commit", d.commit}, {"file", d.file}});
+            deps.push_back({{"name", d.name},       {"git", d.git},       {"commit", d.commit},
+                            {"archive", d.archive}, {"sha256", d.sha256}, {"format", d.format},
+                            {"strip", d.strip},     {"file", d.file}});
         j["dependencies"] = deps;
     }
     if (!decls.extends.empty()) {
@@ -354,6 +359,7 @@ bool decl_set_from_json(const std::string& s, DeclSet& out) {
             m.platforms = to_strvec(v.value("platforms", json::array()));
             m.configs = to_strvec(v.value("configs", json::array()));
             m.cpp_std = v.value("cpp_std", "");
+            m.c_std = v.value("c_std", "");
             m.pch = v.value("pch", "");
             m.syslibs = to_strvec(v.value("syslibs", json::array()));
             m.public_syslibs = to_strvec(v.value("public_syslibs", json::array()));
@@ -496,6 +502,10 @@ bool decl_set_from_json(const std::string& s, DeclSet& out) {
             d.name = v.value("name", "");
             d.git = v.value("git", "");
             d.commit = v.value("commit", "");
+            d.archive = v.value("archive", "");
+            d.sha256 = v.value("sha256", "");
+            d.format = v.value("format", "");
+            d.strip = v.value("strip", 0);
             d.file = v.value("file", "");
             out.dependencies.push_back(std::move(d));
         }

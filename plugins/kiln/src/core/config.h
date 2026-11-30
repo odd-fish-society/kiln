@@ -29,11 +29,21 @@ struct PluginRoot {
 
 // Global workspace settings from kiln.workspace.cluau.
 // A declared dependency (spec §6.9).
+// A dependency is a git commit or a release archive (spec §6.9).
 struct DependencyConfig {
     std::string name;
     std::string git;
     std::string commit;
-    std::string site; // "file:line" of the declaration
+    std::string archive; // a URL or a workspace-relative path
+    std::string sha256;  // the archive's, 64 lowercase hex digits
+    std::string format;  // "" = from the archive's name; tar, tar.gz, tar.xz, tar.bz2, zip
+    int strip = 0;       // leading folders the link skips
+    std::string site;    // "file:line" of the declaration
+
+    bool is_archive() const { return !archive.empty(); }
+    // What the dependency is fetched from, and what pins it there.
+    const std::string& source() const { return is_archive() ? archive : git; }
+    const std::string& pin() const { return is_archive() ? sha256 : commit; }
 };
 
 struct WorkspaceConfig {

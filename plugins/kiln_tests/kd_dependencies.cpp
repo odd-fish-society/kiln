@@ -405,3 +405,59 @@ TEST_CASE("KD.11 .kiln ignores itself, so a repository needs no ignore line for 
     REQUIRE(run_kiln(ws, build()).code == 0);
     CHECK(read_file(ws / ".kiln/.gitignore") == "# mine\n");
 }
+
+TEST_CASE("KD.12 a build fetches only what its enabled plugins name; kiln fetch fetches everything") {
+    TempDir tmp;
+    auto commit = commit_lib(tmp.path / "up", 12);
+    auto extra_repo = tmp.path / "extra";
+    fs::create_directories(extra_repo);
+    sh(extra_repo, {"git", "init", "-q"});
+    write_tree(extra_repo, {{"src/extra.c", "int extra_value(void) { return 13; }\n"}});
+    sh(extra_repo, {"git", "add", "."});
+    sh(extra_repo, {"git", "commit", "-q", "-m", "extra"});
+    std::string extra_head;
+    sh(extra_repo, {"git", "rev-parse", "HEAD"}, &extra_head);
+    const std::string extra(kiln::util::trim(extra_head));
+    auto ws = tmp.path / "ws";
+    auto files = app_workspace((tmp.path / "up").string(), commit);
+    // `gone` can't be fetched at all; `extra` can. Neither is named by a
+    // plugin the app target enables.
+    files["kiln.workspace.cluau"] +=
+        "dependency \"gone\" { git = \"" + (tmp.path / "no-such-repo").string() + "\", commit = \"" +
+        std::string(40, 'a') + "\" }\n"
+        "dependency \"extra\" { git = \"" + (tmp.path / "extra").string() + "\", commit = \"" + extra + "\" }\n";
+    files["plugins/unused/plugin.build.cluau"] =
+        "plugin \"unused\" { enabled_by_default = false }\n"
+        "c_library \"gone\" { sources = glob(\"dep:gone/src/*.c\"), public_includes = { \"dep:gone/include\" } }\n";
+    files["plugins/more/plugin.build.cluau"] =
+        "plugin \"more\" { enabled_by_default = false }\n"
+        "c_library \"extra\" { sources = glob(\"dep:extra/src/*.c\") }\n"
+        "module \"main\" { sources = glob(\"src/*.cpp\"), deps = { private = { \"more/extra\" } } }\n";
+    files["plugins/more/src/main.cpp"] = "extern \"C\" int extra_value(void);\nint main() { return extra_value(); }\n";
+    files["build/more.target.cluau"] = "target \"more\" { platforms = { \"linux\" }, enable_plugins = { \"more\" }, link = { \"more/main\" } }\n";
+    write_tree(ws, files);
+
+    auto app = run_kiln(ws, {"build", "--progress=plain", "--workspace", ".", "app"});
+    INFO(app.out);
+    REQUIRE(app.code == 0);
+    CHECK(app.out.find("fetching dependency lib") != std::string::npos);
+    CHECK(app.out.find("dependency gone") == std::string::npos);
+    CHECK(app.out.find("dependency extra") == std::string::npos);
+    CHECK(!fs::exists(ws / ".kiln/deps/gone"));
+    CHECK(!fs::exists(ws / ".kiln/deps/extra"));
+    CHECK(run_app(ws) == 12);
+
+    // A target enabling the other plugin fetches its dependency then.
+    auto more = run_kiln(ws, {"build", "--progress=plain", "--workspace", ".", "more"});
+    INFO(more.out);
+    REQUIRE(more.code == 0);
+    CHECK(more.out.find("fetching dependency extra") != std::string::npos);
+    CHECK(more.out.find("dependency gone") == std::string::npos);
+    std::string out;
+    CHECK(kiln::util::run_process({(ws / ".kiln/out/linux-dev/bin/more").string()}, ws, &out) == 13);
+
+    // `kiln fetch` fetches every declared dependency, so `gone` fails it.
+    auto fetch = run_kiln(ws, {"fetch", "--workspace", "."});
+    CHECK(fetch.code != 0);
+    CHECK(fetch.out.find("dependency 'gone'") != std::string::npos);
+}

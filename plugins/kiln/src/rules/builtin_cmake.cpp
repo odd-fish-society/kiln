@@ -252,7 +252,10 @@ TaskResult run_cmake_configure(TaskCtx& ctx) {
     for (auto it = decl.params.lower_bound(option_prefix); it != decl.params.end(); ++it) {
         if (it->first.compare(0, option_prefix.size(), option_prefix) != 0)
             break;
-        argv.push_back("-D" + it->first.substr(option_prefix.size()) + "=" + it->second);
+        const std::string key = it->first.substr(option_prefix.size());
+        const bool path = decl.params.count("path_option." + key) != 0;
+        argv.push_back("-D" + key + "=" +
+                       (path ? (root / it->second).lexically_normal().generic_string() : it->second));
     }
     // The caller's CMake settings, compilers and flags never reach the
     // configure; its home-directory files go to the build folder.

@@ -521,6 +521,7 @@ module(name: string)(spec: {
   deps: { public: {string}?, private: {string}? }?,  // "plugin/module" or "module"
   platforms: {string}?, configs: {string}?,          // filters, data rather than logic
   cpp_std: string?,                    // default from the workspace
+  c_std: string?,                      // for the module's .c sources; default from the workspace
   embed: { name*, files*, base? } | {{...}}?,       // files compiled in as a table (§7.4)
   cmake_configure: { source*, options?, outputs*, base?, inputs? }?,  // a CMake configure's files (§7.5); c_library too
 })
@@ -564,6 +565,10 @@ config: frozen table {platform, config, features}   // read-only, for data filte
 load. The workspace file and target files are read once for every config, so there
 reading any field of `config` is an error that says to put config-dependent settings on
 a module (`flags`, `public_link_flags`); an empty value would quietly match no config.
+
+A module compiles a `.c` source as C, with the `cc` tool and its `c_std` (else the
+workspace's), as a `c_library` does; every other source compiles as C++. `flags` apply to
+both, and a precompiled header to the C++ sources only.
 
 `plugin`, `module` and `cook` are only allowed in a plugin manifest, `target` only in a
 target file, and `command` and `dependency` only in the workspace file. Anything else is an error with
@@ -863,6 +868,42 @@ A dependency is source the workspace's own manifests build: a plugin declares it
 `c_library` or `module` over `dep:luau/...` paths, and the manifest is committed with the
 workspace. Kiln only fetches the files.
 
+A dependency can also be a release archive, for a project whose release holds files its
+repository doesn't, such as SQLite's amalgamation, which is generated and published only
+in the release:
+
+```cluau
+dependency "sqlite" {
+    archive = "https://sqlite.org/2026/sqlite-amalgamation-3540100.zip",
+    sha256 = "0a9c8e34352dad46006aa82836d5383bff9dc6bc9ce5a60553c05aa30e6ad1f9",
+    strip = 1,
+}
+```
+
+`archive` is a URL, downloaded with `curl`, or a path, relative to the workspace like a
+`git` path. `sha256` is the archive's checksum, which Kiln computes itself: a file that
+doesn't match is deleted, and the error names both checksums. `strip` is how many
+folders down the link points (as tar's `--strip-components`, default 0); each of those
+levels must hold that one folder, so a strip that doesn't fit the archive is an error
+rather than a link to the wrong folder. The archive's format comes from its name
+(`.tar.gz`/`.tgz`, `.tar.xz`, `.tar.bz2`, `.tar`, `.zip`), or from `format` when the name
+doesn't say. A dependency is one or the other: `{ git, commit }` or `{ archive, sha256 }`,
+with `strip` and `format` only for an archive.
+
+Before anything is extracted Kiln lists the archive and refuses an absolute name, a name
+with a `..` component (a tar is listed with `-P`, so GNU tar's own stripping of those
+can't hide one), a hard link in a tar, and any link in a zip (unzip creates links as it
+goes). After extracting, every entry must be a file, a folder or a symbolic link whose
+relative target stays in the tree. GNU tar creates a link whose target leaves the folder
+as a placeholder until the end, so nothing is written through it before that check
+refuses it. The archive's timestamps aren't restored: files are hashed by path, time and
+size, and a new tree behind the same link must never look like the last one. `tar`
+(which needs `bzip2` or `xz` for those formats) and `unzip` run with `TAR_OPTIONS`,
+`UNZIP` and `ZIPINFO` cleared and `curl` with `-q` (no `.curlrc`), so the user's settings
+don't change what lands in a tree; a proxy set in the environment still applies, as the
+user's git config does for git. Each comes from the `tools` table, else `PATH`, and is
+needed only to fetch.
+
 **Isolation.** Nothing Kiln fetches or makes lives outside the workspace: the trees are
 in a store under `.kiln/`, and a build writes nothing to the user's home or cache
 folders. Git runs on the store alone. Every inherited `GIT_*` variable is cleared (a
@@ -891,6 +932,10 @@ repository by the resolved string.
   so none of them is live). A tree's files are read-only, so nothing edits them by
   mistake through a link; its folders aren't, so `rm -rf .kiln` or `git clean` still
   works.
+- `archives/<sha256>.<ext>`, each release archive, kept while its tree is used, so a
+  tree that lost its stamp is extracted again with no network; and `src/sha256/<sha256>/`
+  with its `.ok`, the archive's tree, extracted into a partial folder and renamed into
+  place like a checkout.
 - `users/<workspace>.json`, which trees each workspace using the store links.
 - `releases/`, the cache of Kiln releases (the seed, §7a.2).
 
@@ -906,7 +951,8 @@ store of the outermost folder at or above it that holds a `kiln.workspace.cluau`
 dependency pinned by several nested workspaces at one commit is one tree, and nothing
 is written outside the outermost workspace. `share_store = false` in a workspace keeps
 its own store. When two workspaces using one store pin the same repository at different
-commits, the build prints a warning naming both.
+commits, or the same archive at different checksums, the build prints a warning naming
+both.
 
 **Links.** `.kiln/deps/<name>` is a symlink to the dependency's tree (relative, so moving
 the whole folder keeps it valid). Paths through it are workspace-relative, so digests,
@@ -915,12 +961,20 @@ and the same checkout builds the same everywhere. Links for names the workspace 
 longer declares are removed. A file at `.kiln/deps/<name>` that isn't a link is an
 error rather than something Kiln deletes.
 
-**Fetching.** `kiln build`, `kiln test` and `kiln daemon` fetch and link before
-anything evaluates a plugin manifest; `kiln fetch` does only that and prints each link.
-Nothing is fetched for a dependency already linked at its commit. The commands that
+**Fetching.** `kiln build`, `kiln test` and `kiln daemon` fetch a dependency only when a
+plugin the run enables names it. A workspace included from a dependency is fetched first,
+since it must be read; every other dependency is linked when the store already holds its
+tree and left unlinked otherwise. Every plugin's manifest is then expanded (resolution
+needs their `plugin` headers, enabled or not), and a `dep:` path into an unlinked
+dependency is recorded rather than an error, with a glob into it matching nothing. Once
+the enabled plugins are known, the dependencies they name are fetched and those
+expansions are redone; one still missing then is the usual error. So a workspace that
+includes a library's workspace for one plugin never downloads what the library's other
+plugins build from. `kiln fetch` fetches every declared dependency and prints each link.
+Nothing is fetched for a dependency already linked at its pin. The commands that
 only read the project (`kiln plugins`, `query`, `setup-clion`, `why-dirty`) don't fetch;
 on a fresh clone they say which dependency to fetch first. A `dependency` written
-without its `{ git, commit }` table is an error naming it.
+without its `{ git, commit }` or `{ archive, sha256 }` table is an error naming it.
 
 **Your own checkout.** `--dependency <name>=<dir>` (on `build`, `test`, `daemon` and
 `fetch`) links the dependency to a folder of the user's own for that run, for editing it
@@ -930,10 +984,10 @@ dependency the workspace doesn't declare is an error. An overridden dependency s
 the workspace's users record, so a prune keeps its tree.
 
 **The cache command.** `kiln cache` prints the store's trees with their sizes and the
-workspaces using each, the mirrors' and releases' sizes and the total. `kiln cache
+workspaces using each, the mirrors', archives' and releases' sizes and the total. `kiln cache
 --prune` deletes the trees no workspace using the store declares (a workspace whose
-folder is gone no longer counts), the mirrors left with no tree, and any partial
-folders. It deletes a tree's stamp before the tree, so an interrupted prune leaves a
+folder is gone no longer counts), the mirrors left with no tree, the archives of trees
+no workspace declares, and any partial folders. It deletes a tree's stamp before the tree, so an interrupted prune leaves a
 tree the next fetch checks out again, never one that looks complete. A users record
 that isn't the expected JSON is ignored. `kiln clean` leaves the store and the links
 alone.
@@ -1176,7 +1230,7 @@ result depends on, and the sorted stable hashes of the tasks it depends on:
 
 | Kind | Settings |
 |---|---|
-| module (its compiles, PCH, generated-TU compiles and archive) | the plugin and module name, std, opt, debug, live, PCH header, includes, defines, SDK roots, flags; deps: its interface deps and the actions generating its `module_sources` |
+| module (its compiles, PCH, generated-TU compiles and archive) | the plugin and module name, std, c_std (with a `.c` source), opt, debug, live, PCH header, includes, defines, SDK roots, flags; deps: its interface deps and the actions generating its `module_sources` |
 | c_library (its compiles and archive) | the plugin and library name, c_std, cpp_std, opt, debug, live, includes, defines, flags; deps: its `proto_gen` and `fbs_gen` |
 | interface record | its params without `out` (headers, includes, defines, syslibs, link flags, the dependencies' record paths); deps: its dependencies' records and its `fbs_gen` tasks |
 | generator | its params; no deps |
@@ -1355,7 +1409,11 @@ library's own and its dependents', depends on it. The variant is a hash of the
 configure's settings, so two targets that configure one library differently (a
 feature-dependent option, another compiler) keep a folder each. `options` become
 `-D<name>=<value>`; a name may carry CMake's type (`["NAME:BOOL"] = "ON"`). Their values
-are strings, as CMake's are, so a boolean is `"ON"` or `"OFF"`.
+are strings, as CMake's are, so a boolean is `"ON"` or `"OFF"`. A value written
+`dep:<name>/<path>` names a folder of another dependency (curl's configure reads mbedTLS's
+version from `MBEDTLS_INCLUDE_DIR`): it must name a declared dependency, and CMake gets
+the linked folder as an absolute path, while the task's settings keep the
+workspace-relative one.
 
 The configure is kept inside the workspace and matched to the build:
 
@@ -1384,7 +1442,9 @@ the library needs them. Without one the build fails with the library's name and 
 manifest line, and a `tools` entry that doesn't exist says so.
 
 The task is cached like any other. Its digest covers the options, the source folder's
-`CMakeLists.txt`, the `cmake` binary's hash and the compilers' identity. After a run Kiln
+`CMakeLists.txt`, the `cmake` binary's hash, the compilers' identity, and the pin of each
+dependency its `source` or a `dep:` option names: a dependency's tree is fixed at its pin,
+so moving it reruns the configure even where no file the configure reports changed. After a run Kiln
 reads CMake's file API (the `cmakeFiles` object, CMake 3.14 or newer) and records every
 file CMake read in the workspace as an input, so an edit to an included `.cmake` file or
 a `configure_file` template reruns it and any other edit doesn't. CMake's own modules are

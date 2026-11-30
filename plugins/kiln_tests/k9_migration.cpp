@@ -190,6 +190,48 @@ TEST_CASE("KILN-3 syslibs propagate through c_library to the target link") {
     REQUIRE(r.code == 0);
 }
 
+TEST_CASE("a module compiles its .c sources as C, with its c_std, and its pch only for C++") {
+    TempDir tmp;
+    write_tree(tmp.path, {
+        {"kiln.workspace.cluau", "workspace \"mc\" { strict_globs = true }\n"},
+        {"build/app.target.cluau", "target \"app\" { platforms = { \"linux\" }, link = { \"app/main\" } }\n"},
+        {"plugins/app/plugin.build.cluau",
+         "plugin \"app\" {}\n"
+         "module \"main\" { sources = { glob(\"src/*.c\"), glob(\"src/*.cpp\") }, c_std = \"c99\", pch = \"src/pch.h\" }\n"},
+        {"plugins/app/src/pch.h", "#pragma once\n#include <vector>\n"},
+        // An implicit void* conversion: C, never C++.
+        {"plugins/app/src/c_part.c",
+         "#include <stdlib.h>\nint c_part(void) { int* p = malloc(sizeof(int)); *p = 3; int v = *p; free(p);"
+         " return v; }\n"},
+        {"plugins/app/src/main.cpp",
+         "extern \"C\" int c_part(void);\nint main() { std::vector<int> v{c_part()}; return v[0]; }\n"},
+    });
+    auto r = run_kiln(tmp.path, {"build", "--progress=plain", "--workspace", "."});
+    INFO(r.out);
+    REQUIRE(r.code == 0);
+    std::string out;
+    CHECK(util::run_process({(tmp.path / ".kiln/out/linux-dev/bin/app").string()}, tmp.path, &out) == 3);
+    auto db = nlohmann::json::parse(read_file(tmp.path / ".kiln/compile_commands/linux-dev/compile_commands.json"));
+    bool saw_c = false, saw_cpp = false;
+    for (auto& e : db) {
+        std::string cmd;
+        for (auto& a : e["arguments"])
+            cmd += a.get<std::string>() + " ";
+        const std::string file = e["file"].get<std::string>();
+        if (file.find("c_part.c") != std::string::npos) {
+            saw_c = true;
+            CHECK(cmd.find("-std=c99") != std::string::npos);
+            CHECK(cmd.find("pch.h") == std::string::npos);
+        } else if (file.find("main.cpp") != std::string::npos) {
+            saw_cpp = true;
+            CHECK(cmd.find("-std=c++20") != std::string::npos);
+            CHECK(cmd.find("pch.h") != std::string::npos);
+        }
+    }
+    CHECK(saw_c);
+    CHECK(saw_cpp);
+}
+
 TEST_CASE("KILN-4 check_pkg_config passes on match, fails on drift, always re-runs") {
     RuleHarness h;
     write_tree(h.root, {{"build/gtk3.flags.txt", "-pthread -I/usr/include/gtk-3.0\n"},

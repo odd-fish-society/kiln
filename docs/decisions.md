@@ -1069,3 +1069,44 @@ describe the compilers that build the library. Its inputs come from CMake's file
 rather than a hashed copy of the whole source folder, so an edit that can't change the
 configure reruns nothing, and an output holding the checkout's path is refused because
 it would make every object built from it differ between machines.
+
+## Release archives, C in modules, and fetching what a build uses
+
+From 0.7.0 a dependency can be a release archive pinned by its SHA-256 (spec §6.9).
+Some projects publish files only in their releases: SQLite's amalgamation is generated
+with tclsh and lemon and appears in no repository, and miniz's release holds one
+amalgamated file where its tag holds the split sources. A library whose CMake build pins
+those archives can then compile the same bytes with Kiln. The checksum is SHA-256 because
+that's what projects publish and CMake's `URL_HASH` takes, so a pin can be copied as it
+is. Kiln computes it itself rather than running `sha256sum`, which a store that already
+holds the archive would need for nothing. Downloading and extracting go to `curl`, `tar`
+and `unzip`, as fetching goes to `git`: the tools every machine that builds has, needed
+only to fetch, rather than a downloader and three decompressors inside Kiln.
+
+An archive is untrusted input in a way a git tree isn't: tar and zip can name paths
+outside their folder and hold links. Kiln lists an archive before extracting it and
+checks the tree after, and refuses what would leave the folder rather than relying on
+each tool's own defences, which differ (GNU tar strips `../` silently; unzip creates
+links as it goes). A tar may still hold links inside its tree, since real releases do
+(Monocypher's documentation links one page to another). Timestamps aren't restored,
+because the file-hash cache keys files by path, time and size, and two releases' files
+behind one link can share all three.
+
+A module compiles its `.c` sources as C. Before, only a `c_library` did, so a C library
+needing a module's `deps`, `public_defines` or `cmake_configure` (curl) had to become a
+`c_library` and leak its private defines to its dependents.
+
+A `cmake_configure` option can name another dependency's folder (`dep:mbedtls/include`),
+because configures look for their own dependencies (curl's reads mbedTLS's version), and
+a path written relative to the build folder would depend on Kiln's own layout. The pins
+of the dependencies a configure names are in its digest: CMake's file API doesn't report
+a file read with `file(STRINGS)`, and a dependency's tree is fixed at its pin, so the pin
+stands for the whole tree.
+
+A build fetches only what the plugins it enables name. Including a library's workspace
+brings every dependency it declares, and a consumer using one plugin of it (TinyEngine
+uses cluau's translator, not its HTTP client) shouldn't download curl, mbedTLS and SQLite.
+Resolving which plugins are enabled needs every plugin's header, so the first expansion
+of each tolerates a missing dependency and the enabled plugins' are fetched and expanded
+again; an expansion missing one is never cached. `kiln fetch` still fetches everything,
+for CI's warm-up and for working offline.

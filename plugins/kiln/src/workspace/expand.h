@@ -34,7 +34,7 @@ struct ExpansionMemo {
 Result<PluginExpansion> expand_plugin(
     const Workspace& ws, const std::string& plugin, const std::string& platform,
     const std::string& config, const std::map<std::string, std::string>& features,
-    ExpansionMemo* memo = nullptr);
+    ExpansionMemo* memo = nullptr, bool tolerate_missing_dependencies = false);
 
 // Topological order of enabled plugins by non-optional + optional-enabled deps.
 Result<std::vector<std::string>> topo_order_plugins(

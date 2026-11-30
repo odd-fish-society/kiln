@@ -2,6 +2,7 @@
 
 #include <filesystem>
 #include <functional>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -24,6 +25,12 @@ struct SyncOptions {
     std::vector<std::pair<std::string, std::string>> overrides;
     // Progress lines ("fetching luau ...").
     std::function<void(const std::string&)> note;
+    // A build's sync: a dependency is fetched only when it is in `fetch`
+    // (named by an enabled plugin) or a workspace is included from it;
+    // others are linked when the store holds their tree and left unlinked
+    // otherwise. Off (`kiln fetch`): everything is fetched.
+    bool lazy = false;
+    std::set<std::string> fetch;
 };
 
 struct SyncResult {

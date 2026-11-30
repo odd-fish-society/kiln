@@ -8,6 +8,7 @@
 #include <set>
 
 #include "core/hash.h"
+#include "core/sha256.h"
 #include "core/util.h"
 #include "nlohmann/json.hpp"
 
@@ -27,6 +28,8 @@ namespace {
 //   git/<repo>.git           a bare mirror per repository URL
 //   src/<repo>/<commit>/     a read-only tree per repository and commit
 //   src/<repo>/<commit>.ok   written once the tree is complete (its URL inside)
+//   archives/<sha256>.<ext>  a release archive, checked against its pin
+//   src/sha256/<sha256>/     an archive's read-only tree (and its .ok stamp)
 //   users/<ws>.json          which trees each workspace using the store links
 //   releases/                seed.sh's cache of Kiln releases
 std::string repo_key(const std::string& url) { return Hash256::of_string(url).hex().substr(0, 16); }
@@ -78,10 +81,15 @@ std::string resolve_git(const Workspace& ws, const std::string& git) {
 // One record in users/: the workspace (relative to the store's owner) and
 // the trees it uses. A record that isn't valid JSON of that shape is
 // ignored rather than trusted.
+struct Use {
+    std::string name;
+    std::string source; // a resolved git URL, or an archive's
+    std::string pin;    // a commit, or an archive's SHA-256
+    bool archive = false;
+};
 struct UserRecord {
     std::string workspace;
-    std::vector<std::pair<std::string, std::string>> uses; // (git, commit)
-    std::vector<std::string> names;
+    std::vector<Use> uses;
 };
 std::optional<UserRecord> read_record(const fs::path& p) {
     auto t = util::read_file(p);
@@ -92,15 +100,32 @@ std::optional<UserRecord> read_record(const fs::path& p) {
         return std::nullopt;
     UserRecord r;
     r.workspace = j["workspace"].get<std::string>();
+    auto str = [](const json& u, const char* k) {
+        return u.contains(k) && u[k].is_string() ? u[k].get<std::string>() : std::string();
+    };
     if (j.contains("uses") && j["uses"].is_array())
-        for (auto& u : j["uses"])
-            if (u.is_object() && u.contains("git") && u["git"].is_string() && u.contains("commit") &&
-                u["commit"].is_string()) {
-                r.uses.push_back({u["git"].get<std::string>(), u["commit"].get<std::string>()});
-                r.names.push_back(u.contains("name") && u["name"].is_string() ? u["name"].get<std::string>() : "");
+        for (auto& u : j["uses"]) {
+            if (!u.is_object())
+                continue;
+            Use use;
+            use.name = str(u, "name");
+            if (!str(u, "archive").empty() && !str(u, "sha256").empty()) {
+                use.source = str(u, "archive");
+                use.pin = str(u, "sha256");
+                use.archive = true;
+            } else if (!str(u, "git").empty() && !str(u, "commit").empty()) {
+                use.source = str(u, "git");
+                use.pin = str(u, "commit");
+            } else {
+                continue;
             }
+            r.uses.push_back(std::move(use));
+        }
     return r;
 }
+
+// The folder under src/ a use's tree lives in.
+std::string use_key(const Use& u) { return u.archive ? "sha256" : repo_key(u.source); }
 
 std::string trimmed(const std::string& s) { return std::string(util::trim(s)); }
 
@@ -273,6 +298,267 @@ Result<void> checkout_tree(const Workspace& ws, const fs::path& mirror, const fs
     return Result<void>::success();
 }
 
+// ---- release archives -------------------------------------------------------
+
+std::string tool_of(const Workspace& ws, const std::string& name) {
+    auto it = ws.config.tools.find(name);
+    return it == ws.config.tools.end() ? name : it->second;
+}
+
+// Each archive tool runs with its own option variables cleared (TAR_OPTIONS,
+// UNZIP, ZIPINFO, a .curlrc through -q), so the user's settings can't change
+// what lands in a tree.
+int run_tool(const Workspace& ws, std::vector<std::string> args, std::string* out) {
+    std::string sink;
+    return util::run_process(args, ws.root, out ? out : &sink, {},
+                             {"TAR_OPTIONS", "UNZIP", "UNZIPOPT", "ZIPINFO", "ZIPINFOOPT", "CURL_HOME"}, true);
+}
+
+Result<void> need_tool(const Workspace& ws, const DependencyConfig& d, const std::string& name,
+                       const std::string& probe) {
+    std::string out;
+    if (run_tool(ws, {tool_of(ws, name), probe}, &out) == 0)
+        return Result<void>::success();
+    return Result<void>::fail("dependency '" + d.name + "' needs " + name + " to fetch, and `" + tool_of(ws, name) +
+                              "` can't be run: install " + name + ", or name it in the workspace's tools table "
+                              "(tools = { " + name + " = \"/path/to/" + name + "\" })");
+}
+
+bool ends_with(const std::string& s, const std::string& suffix) {
+    return s.size() >= suffix.size() && s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
+
+// The archive's format: its `format` field, else its name's extension.
+std::string archive_format(const DependencyConfig& d) {
+    if (!d.format.empty())
+        return d.format == "tgz" ? "tar.gz" : d.format;
+    std::string path = d.archive.substr(0, d.archive.find_first_of("?#"));
+    for (auto& c : path)
+        c = char(std::tolower(static_cast<unsigned char>(c)));
+    if (ends_with(path, ".tar.gz") || ends_with(path, ".tgz"))
+        return "tar.gz";
+    if (ends_with(path, ".tar.xz") || ends_with(path, ".txz"))
+        return "tar.xz";
+    if (ends_with(path, ".tar.bz2") || ends_with(path, ".tbz2"))
+        return "tar.bz2";
+    if (ends_with(path, ".tar"))
+        return "tar";
+    if (ends_with(path, ".zip"))
+        return "zip";
+    return "";
+}
+
+bool is_url(const std::string& s) { return s.find("://") != std::string::npos; }
+
+// A relative path in `archive` is relative to the workspace.
+fs::path archive_path(const Workspace& ws, const std::string& archive) {
+    fs::path p(archive);
+    return p.is_absolute() ? p : (fs::absolute(ws.root) / p).lexically_normal();
+}
+
+std::string resolved_archive(const Workspace& ws, const DependencyConfig& d) {
+    return is_url(d.archive) ? d.archive : archive_path(ws, d.archive).generic_string();
+}
+
+// Puts the archive at `file` (downloaded, or copied from a local path) and
+// checks its SHA-256 against the pin.
+Result<void> get_archive(const Workspace& ws, const DependencyConfig& d, const fs::path& file) {
+    std::error_code ec;
+    fs::create_directories(file.parent_path(), ec);
+    const fs::path partial = file.string() + ".partial-" + std::to_string(::getpid());
+    fs::remove(partial, ec);
+    if (is_url(d.archive)) {
+        KILN_TRY(need_tool(ws, d, "curl", "--version"));
+        std::string out;
+        if (run_tool(ws,
+                     {tool_of(ws, "curl"), "-q", "--fail", "--location", "--silent", "--show-error", "--proto",
+                      "=https,http,file", "--retry", "3", "--connect-timeout", "30", "--output", partial.string(),
+                      d.archive},
+                     &out) != 0) {
+            fs::remove(partial, ec);
+            return Result<void>::fail("dependency '" + d.name + "' (" + d.site + "): downloading " + d.archive +
+                                      " failed: " + trimmed(out));
+        }
+    } else {
+        fs::copy_file(archive_path(ws, d.archive), partial, fs::copy_options::overwrite_existing, ec);
+        if (ec)
+            return Result<void>::fail("dependency '" + d.name + "' (" + d.site + "): can't read " +
+                                      archive_path(ws, d.archive).string() + ": " + ec.message());
+    }
+    auto sum = sha256_file_hex(partial);
+    if (!sum.ok()) {
+        fs::remove(partial, ec);
+        return Result<void>::fail("dependency '" + d.name + "': " + sum.error);
+    }
+    if (*sum != d.sha256) {
+        fs::remove(partial, ec);
+        return Result<void>::fail("dependency '" + d.name + "' (" + d.site + "): " + d.archive + " has SHA-256 " +
+                                  *sum + ", not the pinned " + d.sha256);
+    }
+    fs::rename(partial, file, ec);
+    if (ec) {
+        fs::remove(partial, ec);
+        return Result<void>::fail("dependency '" + d.name + "': can't move the archive into " + file.string() +
+                                  ": " + ec.message());
+    }
+    return Result<void>::success();
+}
+
+std::vector<std::string> lines_of(const std::string& text) {
+    std::vector<std::string> out;
+    size_t at = 0;
+    while (at < text.size()) {
+        size_t nl = text.find('\n', at);
+        if (nl == std::string::npos)
+            nl = text.size();
+        std::string line = text.substr(at, nl - at);
+        if (!line.empty() && line.back() == '\r')
+            line.pop_back();
+        if (!line.empty())
+            out.push_back(std::move(line));
+        at = nl + 1;
+    }
+    return out;
+}
+
+// A name an archive may hold: relative, with no `..` component.
+bool safe_name(const std::string& name) {
+    if (name.empty() || name[0] == '/' || name[0] == '\\')
+        return false;
+    size_t at = 0;
+    while (at <= name.size()) {
+        size_t slash = name.find_first_of("/\\", at);
+        if (slash == std::string::npos)
+            slash = name.size();
+        if (name.compare(at, slash - at, "..") == 0 && slash - at == 2)
+            return false;
+        at = slash + 1;
+    }
+    return true;
+}
+
+// Lists the archive before anything is extracted (a tar with -P, so the names
+// are as stored, not with GNU tar's own `../` stripping). A tar may hold symbolic
+// links (GNU tar creates one whose target leaves the folder as a placeholder
+// until the end, so nothing is written through it; the tree check refuses
+// it after), but no hard links; a zip holds no links at all, since unzip
+// makes them as it goes.
+Result<void> check_listing(const Workspace& ws, const DependencyConfig& d, const fs::path& file,
+                           const std::string& format) {
+    const bool zip = format == "zip";
+    const std::string tool = zip ? tool_of(ws, "unzip") : tool_of(ws, "tar");
+    std::string names, long_list;
+    if (run_tool(ws, zip ? std::vector<std::string>{tool, "-Z1", file.string()}
+                         : std::vector<std::string>{tool, "-tPf", file.string()},
+                 &names) != 0 ||
+        run_tool(ws, zip ? std::vector<std::string>{tool, "-Zl", file.string()}
+                         : std::vector<std::string>{tool, "-tvPf", file.string()},
+                 &long_list) != 0)
+        return Result<void>::fail("dependency '" + d.name + "': can't list " + d.archive + ": " +
+                                  trimmed(names.empty() ? long_list : names));
+    for (auto& n : lines_of(names))
+        if (!safe_name(n))
+            return Result<void>::fail("dependency '" + d.name + "': " + d.archive + " holds '" + n +
+                                      "', which leaves its folder");
+    for (auto& l : lines_of(long_list)) {
+        const char kind = l[0];
+        if ((zip && kind == 'l') || (!zip && kind == 'h'))
+            return Result<void>::fail("dependency '" + d.name + "': " + d.archive + " holds a " +
+                                      (zip ? "symbolic" : "hard") + " link (" + l + "), which Kiln doesn't extract" +
+                                      (zip ? " from a zip" : ""));
+    }
+    return Result<void>::success();
+}
+
+// After extracting: every entry is a file, a folder, or a symbolic link
+// whose relative target stays inside the tree.
+Result<void> check_tree(const DependencyConfig& d, const fs::path& root) {
+    std::error_code ec;
+    for (auto it = fs::recursive_directory_iterator(root, ec); !ec && it != fs::recursive_directory_iterator();
+         it.increment(ec)) {
+        const auto st = it->symlink_status(ec);
+        const std::string rel = it->path().lexically_relative(root).generic_string();
+        if (fs::is_symlink(st)) {
+            const fs::path target = fs::read_symlink(it->path(), ec);
+            const fs::path to = (fs::path(rel).parent_path() / target).lexically_normal();
+            const std::string t = to.generic_string();
+            if (target.is_absolute() || t == ".." || t.rfind("../", 0) == 0)
+                return Result<void>::fail("dependency '" + d.name + "': " + d.archive + " holds the link " + rel +
+                                          " -> " + target.generic_string() + ", which leaves its folder");
+            continue;
+        }
+        if (!fs::is_regular_file(st) && !fs::is_directory(st))
+            return Result<void>::fail("dependency '" + d.name + "': " + d.archive + " holds " + rel +
+                                      ", which is neither a file nor a folder");
+    }
+    if (ec)
+        return Result<void>::fail("dependency '" + d.name + "': can't read its tree: " + ec.message());
+    return Result<void>::success();
+}
+
+// Extracts the checked archive into a partial folder beside the tree, then
+// renames it into place, so a tree that exists is complete. The archive's
+// timestamps aren't restored: files are hashed by (path, mtime, size), and a
+// new tree behind the same link must never look like the last one.
+Result<void> extract_tree(const Workspace& ws, const DependencyConfig& d, const fs::path& file,
+                          const std::string& format, const fs::path& tree) {
+    std::error_code ec;
+    const bool zip = format == "zip";
+    KILN_TRY(zip ? need_tool(ws, d, "unzip", "-v") : need_tool(ws, d, "tar", "--version"));
+    KILN_TRY(check_listing(ws, d, file, format));
+    const fs::path partial = tree.parent_path() / (".partial-" + d.sha256 + "-" + std::to_string(::getpid()));
+    fs::create_directories(tree.parent_path(), ec);
+    remove_partials(tree.parent_path(), d.sha256);
+    fs::create_directories(partial, ec);
+    std::string out;
+    std::vector<std::string> args;
+    if (zip)
+        args = {tool_of(ws, "unzip"), "-q", "-o", "-DD", file.string(), "-d", partial.string()};
+    else
+        args = {tool_of(ws, "tar"), "-x", "-m", "-f", file.string(), "-C", partial.string(), "--no-same-owner",
+                "--no-same-permissions"};
+    if (run_tool(ws, args, &out) != 0) {
+        remove_tree(partial);
+        return Result<void>::fail("dependency '" + d.name + "': extracting " + d.archive + " failed: " +
+                                  trimmed(out) +
+                                  (format == "tar.bz2" || format == "tar.xz"
+                                       ? " (tar needs " + std::string(format == "tar.bz2" ? "bzip2" : "xz") + ")"
+                                       : ""));
+    }
+    if (auto c = check_tree(d, partial); !c.ok()) {
+        remove_tree(partial);
+        return c;
+    }
+    set_writable(partial, false);
+    remove_tree(tree);
+    fs::rename(partial, tree, ec);
+    if (ec) {
+        remove_tree(partial);
+        return Result<void>::fail("dependency '" + d.name + "': can't move its tree into " + tree.string() + ": " +
+                                  ec.message());
+    }
+    return Result<void>::success();
+}
+
+// The folder `strip` levels down, each level holding that one folder only.
+Result<fs::path> stripped(const DependencyConfig& d, const fs::path& tree) {
+    fs::path at = tree;
+    std::error_code ec;
+    for (int level = 0; level < d.strip; ++level) {
+        std::vector<fs::path> entries;
+        for (auto& e : fs::directory_iterator(at, ec))
+            entries.push_back(e.path());
+        if (entries.size() != 1 || !fs::is_directory(fs::symlink_status(entries[0], ec)))
+            return Result<fs::path>::fail("dependency '" + d.name + "' (" + d.site + "): strip = " +
+                                          std::to_string(d.strip) + ", but " +
+                                          (level == 0 ? std::string("the archive") : at.lexically_relative(tree).generic_string()) +
+                                          " holds " + std::to_string(entries.size()) +
+                                          " entries, not one folder");
+        at = entries[0];
+    }
+    return Result<fs::path>::success(at);
+}
+
 // The users record of this workspace: its path from the store's owner.
 std::string user_key(const fs::path& owner, const fs::path& root) {
     std::string rel = fs::relative(root, owner).generic_string();
@@ -327,7 +613,7 @@ Result<Workspace> load_synced(const fs::path& root, const SyncOptions& opts, Syn
     auto pins = [](const Workspace& w) {
         std::vector<std::string> out;
         for (auto& d : w.config.dependencies)
-            out.push_back(d.name + " " + d.git + " " + d.commit);
+            out.push_back(d.name + " " + d.source() + " " + d.pin());
         std::sort(out.begin(), out.end());
         return out;
     };
@@ -388,9 +674,12 @@ Result<SyncResult> sync(const Workspace& ws, const SyncOptions& opts) {
     StoreLock lock(store);
     json uses = json::array();
     for (auto& d : ws.config.dependencies) {
-        const std::string url = resolve_git(ws, d.git);
+        const std::string url = d.is_archive() ? resolved_archive(ws, d) : resolve_git(ws, d.git);
         // Recorded even when overridden, so a prune keeps the tree.
-        uses.push_back({{"name", d.name}, {"git", url}, {"commit", d.commit}});
+        if (d.is_archive())
+            uses.push_back({{"name", d.name}, {"archive", url}, {"sha256", d.sha256}});
+        else
+            uses.push_back({{"name", d.name}, {"git", url}, {"commit", d.commit}});
         auto ov = std::find_if(opts.overrides.begin(), opts.overrides.end(),
                                [&](auto& o) { return o.first == d.name; });
         if (ov != opts.overrides.end()) {
@@ -403,28 +692,69 @@ Result<SyncResult> sync(const Workspace& ws, const SyncOptions& opts) {
             res.linked.push_back({d.name, dir.string()});
             continue;
         }
-        const std::string key = repo_key(url);
-        const fs::path mirror = store / "git" / (key + ".git");
-        const fs::path tree = store / "src" / key / d.commit;
-        const fs::path stamp = store / "src" / key / (d.commit + ".ok");
-        if (!fs::is_regular_file(stamp, ec) || !fs::is_directory(tree, ec)) {
-            if (opts.note)
-                opts.note("fetching dependency " + d.name + " (" + d.commit.substr(0, 12) + ")");
-            auto c = ensure_commit(ws, mirror, d, url);
-            if (!c.ok())
-                return Result<SyncResult>::fail(std::move(c.error));
-            fs::remove(stamp, ec);
-            auto t = checkout_tree(ws, mirror, tree, d);
-            if (!t.ok())
-                return Result<SyncResult>::fail(std::move(t.error));
+        const std::string key = d.is_archive() ? "sha256" : repo_key(url);
+        const fs::path tree = store / "src" / key / d.pin();
+        const fs::path stamp = store / "src" / key / (d.pin() + ".ok");
+        const bool have = fs::is_regular_file(stamp, ec) && fs::is_directory(tree, ec);
+        const bool wanted = !opts.lazy || opts.fetch.count(d.name) ||
+                            std::find(ws.pending_workspaces.begin(), ws.pending_workspaces.end(), d.name) !=
+                                ws.pending_workspaces.end();
+        if (!have && !wanted) {
+            // Not needed yet: no link, so nothing reads a tree of another pin.
+            const fs::path at = deps_dir / d.name;
+            if (fs::is_symlink(fs::symlink_status(at, ec)))
+                fs::remove(at, ec);
+            continue;
+        }
+        if (!have) {
+            if (d.is_archive()) {
+                const std::string format = archive_format(d);
+                if (format.empty())
+                    return Result<SyncResult>::fail("dependency '" + d.name + "' (" + d.site + "): can't tell " +
+                                                    d.archive + "'s format from its name; set `format` (tar, "
+                                                    "tar.gz, tar.xz, tar.bz2 or zip)");
+                const fs::path file = store / "archives" / (d.sha256 + "." + format);
+                // A kept archive whose bytes no longer match is fetched again.
+                auto kept = fs::is_regular_file(file, ec) ? sha256_file_hex(file) : Result<std::string>::fail("");
+                if (!kept.ok() || *kept != d.sha256) {
+                    fs::remove(file, ec);
+                    if (opts.note)
+                        opts.note("fetching dependency " + d.name + " (" + d.archive + ")");
+                    auto g = get_archive(ws, d, file);
+                    if (!g.ok())
+                        return Result<SyncResult>::fail(std::move(g.error));
+                }
+                fs::remove(stamp, ec);
+                auto t = extract_tree(ws, d, file, format, tree);
+                if (!t.ok())
+                    return Result<SyncResult>::fail(std::move(t.error));
+            } else {
+                const fs::path mirror = store / "git" / (key + ".git");
+                if (opts.note)
+                    opts.note("fetching dependency " + d.name + " (" + d.commit.substr(0, 12) + ")");
+                auto c = ensure_commit(ws, mirror, d, url);
+                if (!c.ok())
+                    return Result<SyncResult>::fail(std::move(c.error));
+                fs::remove(stamp, ec);
+                auto t = checkout_tree(ws, mirror, tree, d);
+                if (!t.ok())
+                    return Result<SyncResult>::fail(std::move(t.error));
+            }
             if (auto w = util::write_file(stamp, url + "\n"); !w.ok())
                 return Result<SyncResult>::fail(std::move(w.error));
             ++res.fetched;
         }
-        auto r = link(deps_dir, d.name, tree);
+        fs::path target = tree;
+        if (d.is_archive()) {
+            auto at = stripped(d, tree);
+            if (!at.ok())
+                return Result<SyncResult>::fail(std::move(at.error));
+            target = *at;
+        }
+        auto r = link(deps_dir, d.name, target);
         if (!r.ok())
             return Result<SyncResult>::fail(std::move(r.error));
-        res.linked.push_back({d.name, tree.string()});
+        res.linked.push_back({d.name, target.string()});
     }
 
     // This workspace's record, and a warning where another workspace using
@@ -442,12 +772,14 @@ Result<SyncResult> sync(const Workspace& ws, const SyncOptions& opts) {
         auto other = read_record(e.path());
         if (!other || !has_workspace_file(owner / other->workspace))
             continue;
-        for (auto& [git, commit] : other->uses)
-            for (auto& d : ws.config.dependencies)
-                if (git == resolve_git(ws, d.git) && commit != d.commit)
-                    res.warnings.push_back("dependency '" + d.name + "' is at " + d.commit.substr(0, 12) +
-                                           " here, but " + other->workspace + " pins " + commit.substr(0, 12) +
-                                           " of the same repository");
+        for (auto& u : other->uses)
+            for (auto& d : ws.config.dependencies) {
+                const std::string mine = d.is_archive() ? resolved_archive(ws, d) : resolve_git(ws, d.git);
+                if (u.archive == d.is_archive() && u.source == mine && u.pin != d.pin())
+                    res.warnings.push_back("dependency '" + d.name + "' is at " + d.pin().substr(0, 12) +
+                                           " here, but " + other->workspace + " pins " + u.pin.substr(0, 12) +
+                                           (d.is_archive() ? " of the same archive" : " of the same repository"));
+            }
     }
     return Result<SyncResult>::success(std::move(res));
 }
@@ -464,6 +796,7 @@ Result<std::string> cache(const Workspace& ws, bool prune) {
     // Who uses what: the records of workspaces that still exist.
     std::map<std::string, std::vector<std::string>> used_by; // "<repo>/<commit>" -> workspaces
     std::set<std::string> live_repos;
+    std::set<std::string> live_archives;
     for (auto& e : fs::directory_iterator(store / "users", ec)) {
         auto rec = read_record(e.path());
         if (!rec || rec->workspace.empty() || !has_workspace_file(owner / rec->workspace)) {
@@ -471,10 +804,13 @@ Result<std::string> cache(const Workspace& ws, bool prune) {
                 fs::remove(e.path(), ec);
             continue;
         }
-        for (auto& [git, commit] : rec->uses) {
-            const std::string key = repo_key(git);
-            used_by[key + "/" + commit].push_back(rec->workspace);
-            live_repos.insert(key);
+        for (auto& u : rec->uses) {
+            const std::string key = use_key(u);
+            used_by[key + "/" + u.pin].push_back(rec->workspace);
+            if (u.archive)
+                live_archives.insert(u.pin);
+            else
+                live_repos.insert(key);
         }
     }
 
@@ -538,9 +874,24 @@ Result<std::string> cache(const Workspace& ws, bool prune) {
         }
         mirrors += tree_bytes(m.path());
     }
+    // An archive is kept while its tree is used, so a pruned or damaged tree
+    // extracts again without the network.
+    uint64_t archives = 0;
+    for (auto& a : fs::directory_iterator(store / "archives", ec)) {
+        const std::string file = a.path().filename().string();
+        const std::string sha = file.substr(0, file.find('.'));
+        const bool partial = file.find(".partial-") != std::string::npos;
+        if (prune && (partial || !live_archives.count(sha))) {
+            fs::remove(a.path(), ec);
+            continue;
+        }
+        if (a.is_regular_file(ec))
+            archives += a.file_size(ec);
+    }
     const uint64_t releases = tree_bytes(store / "releases");
-    out += "mirrors: " + megabytes(mirrors) + "\nreleases: " + megabytes(releases) + "\n";
-    out += "total: " + megabytes(total + mirrors + releases) + "\n";
+    out += "mirrors: " + megabytes(mirrors) + "\narchives: " + megabytes(archives) + "\nreleases: " +
+           megabytes(releases) + "\n";
+    out += "total: " + megabytes(total + mirrors + archives + releases) + "\n";
     return Result<std::string>::success(std::move(out));
 }
 

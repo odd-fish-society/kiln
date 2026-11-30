@@ -41,6 +41,7 @@ struct EmbedDecl {
 struct CMakeConfigureDecl {
     std::string source;                         // workspace-relative folder with CMakeLists.txt
     std::map<std::string, std::string> options; // -D<key>=<value>
+    std::vector<std::string> path_options;      // keys whose value is a workspace-relative path (a dep: one)
     std::vector<std::string> outputs;           // build-folder-relative files
     std::vector<std::string> entries;           // each output's path under the include folder
     std::vector<std::string> inputs;            // extra files whose edits rerun it
@@ -60,6 +61,7 @@ struct ModuleDecl {
     std::vector<std::string> platforms; // filters (empty ⇒ all)
     std::vector<std::string> configs;
     std::string cpp_std;
+    std::string c_std;                   // for the module's .c sources
     std::string pch;                     // workspace-relative PCH header (KILN-2)
     std::vector<std::string> syslibs;         // this module's link needs
     std::vector<std::string> public_syslibs;  // propagate to dependents' links
@@ -183,6 +185,10 @@ struct DependencyDecl {
     std::string name;
     std::string git;    // a URL or a path git can fetch from
     std::string commit; // 40 lowercase hex digits
+    std::string archive; // or a release archive: a URL or a workspace-relative path
+    std::string sha256;  // the archive's
+    std::string format;
+    int strip = 0;
     std::string file;   // the declaring call site
 };
 
@@ -270,6 +276,9 @@ struct DeclSet {
     std::vector<ExtendDecl> extends;   // call order
     std::vector<std::string> required_files; // sorted, deduped
     std::vector<FileSet> globs;              // call order; each FileSet sorted
+    // Dependencies a tolerant expansion named but found unfetched (sorted;
+    // never serialized: such an expansion is redone once they're fetched).
+    std::vector<std::string> missing_dependencies;
 };
 
 std::string decl_set_to_json(const DeclSet& decls);

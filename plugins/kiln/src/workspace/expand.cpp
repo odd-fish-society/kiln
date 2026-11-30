@@ -13,7 +13,7 @@ namespace kiln {
 Result<PluginExpansion> expand_plugin(
     const Workspace& ws, const std::string& plugin, const std::string& platform,
     const std::string& config, const std::map<std::string, std::string>& features,
-    ExpansionMemo* memo) {
+    ExpansionMemo* memo, bool tolerate_missing_dependencies) {
     std::string key;
     if (memo) {
         key = plugin + '\n' + platform + '\n' + config;
@@ -45,6 +45,7 @@ Result<PluginExpansion> expand_plugin(
     env_opts.rule_libraries = ws.config.rules;
     env_opts.lowers_in_cpp = lowers_in_cpp;
     env_opts.glob_cache = memo ? &memo->globs : nullptr;
+    env_opts.tolerate_missing_dependencies = tolerate_missing_dependencies;
     for (auto& d : ws.config.dependencies)
         env_opts.dependencies.insert(d.name);
 
@@ -80,7 +81,9 @@ Result<PluginExpansion> expand_plugin(
         c.plugin = plugin;
     for (auto& c : exp.decls.c_libraries)
         c.plugin = plugin;
-    if (memo) {
+    // An expansion missing a dependency is redone once it's fetched, so only
+    // a complete one is kept.
+    if (memo && exp.decls.missing_dependencies.empty()) {
         std::lock_guard lock(memo->mu);
         memo->results.emplace(key, exp);
     }

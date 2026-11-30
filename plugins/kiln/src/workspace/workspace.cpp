@@ -9,6 +9,32 @@
 
 namespace kiln {
 
+namespace {
+
+bool declared_fully(const luau::DependencyDecl& d) {
+    return (!d.git.empty() && !d.commit.empty()) || (!d.archive.empty() && !d.sha256.empty());
+}
+
+std::string missing_table(const luau::DependencyDecl& d) {
+    return d.file + ": dependency '" + d.name + "' needs its table: dependency \"" + d.name +
+           "\" { git = \"...\", commit = \"...\" } or { archive = \"...\", sha256 = \"...\" }";
+}
+
+DependencyConfig to_config(const luau::DependencyDecl& d) {
+    DependencyConfig c;
+    c.name = d.name;
+    c.git = d.git;
+    c.commit = d.commit;
+    c.archive = d.archive;
+    c.sha256 = d.sha256;
+    c.format = d.format;
+    c.strip = d.strip;
+    c.site = d.file;
+    return c;
+}
+
+} // namespace
+
 std::string host_platform() {
 #if defined(_WIN32)
     return "windows";
@@ -71,11 +97,9 @@ Result<Workspace> load_workspace(const fs::path& root) {
         return Result<Workspace>::fail(ws.workspace_file + ": " + wres.error);
     ws.commands = wres->decls.commands;
     for (auto& d : wres->decls.dependencies) {
-        if (d.git.empty() || d.commit.empty())
-            return Result<Workspace>::fail(d.file + ": dependency '" + d.name +
-                                           "' needs its table: dependency \"" + d.name +
-                                           "\" { git = \"...\", commit = \"...\" }");
-        ws.config.dependencies.push_back({d.name, d.git, d.commit, d.file});
+        if (!declared_fully(d))
+            return Result<Workspace>::fail(missing_table(d));
+        ws.config.dependencies.push_back(to_config(d));
     }
     if (wres->decls.workspace) {
         auto& w = *wres->decls.workspace;
@@ -253,9 +277,9 @@ Result<Workspace> load_workspace(const fs::path& root) {
         auto same = std::find_if(ws.config.dependencies.begin(), ws.config.dependencies.end(),
                                  [&](const DependencyConfig& c) { return c.name == d.name; });
         if (same != ws.config.dependencies.end()) {
-            if (same->commit != d.commit || same->git != d.git)
-                ws.warnings.push_back("dependency '" + d.name + "' is pinned at " + same->commit.substr(0, 12) + " (" +
-                                      same->site + ") and at " + d.commit.substr(0, 12) + " (" + d.site +
+            if (same->pin() != d.pin() || same->source() != d.source())
+                ws.warnings.push_back("dependency '" + d.name + "' is pinned at " + same->pin().substr(0, 12) + " (" +
+                                      same->site + ") and at " + d.pin().substr(0, 12) + " (" + d.site +
                                       "); the first is used");
             return false;
         }
@@ -322,7 +346,7 @@ Result<Workspace> load_workspace(const fs::path& root) {
                                                "' isn't declared there (dependency \"" + inc.dependency +
                                                "\" { git = \"...\", commit = \"...\" })");
             name = dep->name;
-            commit = dep->commit;
+            commit = dep->pin();
             site = dep->site;
             base = ".kiln/deps/" + name;
             ws.dependency_workspaces = true;
@@ -490,11 +514,9 @@ Result<Workspace> load_workspace(const fs::path& root) {
                 entry_deps.insert(n.dependency);
         std::vector<DependencyConfig> declared;
         for (auto& d : ires->decls.dependencies) {
-            if (d.git.empty() || d.commit.empty())
-                return Result<Workspace>::fail(d.file + ": dependency '" + d.name +
-                                               "' needs its table: dependency \"" + d.name +
-                                               "\" { git = \"...\", commit = \"...\" }");
-            declared.push_back({d.name, d.git, d.commit, d.file});
+            if (!declared_fully(d))
+                return Result<Workspace>::fail(missing_table(d));
+            declared.push_back(to_config(d));
             if (entry_deps.count(d.name))
                 continue;
             auto same = std::find_if(ws.config.dependencies.begin(), ws.config.dependencies.end(),
