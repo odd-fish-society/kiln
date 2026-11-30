@@ -4,6 +4,27 @@ Each release is an annotated tag (`v0.x.0`, or `v0.x.y` for a release of
 fixes only) whose message is the entry below. Versions before 1.0 may change
 the manifest API; every entry says whether existing manifests need to change.
 
+## 0.7.0
+
+Dependencies can be release archives, modules compile C, and a build fetches only what it
+uses. Existing manifests don't need to change.
+
+- A `dependency` can be a release archive: `{ archive, sha256, strip?, format? }`, a URL
+  (downloaded with `curl`) or a workspace-relative path, checked against its SHA-256,
+  extracted with `tar` or `unzip` into the store and linked at `.kiln/deps/<name>` like a
+  git tree. `strip` points the link that many folders down. An archive naming a path
+  outside its folder, a hard link in a tar, a link in a zip, or a symbolic link leaving
+  the tree is refused. `kiln cache` reports the kept archives and `--prune` removes the
+  unused ones.
+- A module compiles its `.c` sources as C, with `cc` and its new `c_std` field (else the
+  workspace's); its precompiled header applies to its C++ sources only.
+- A `cmake_configure` option written `dep:<name>/<path>` reaches CMake as that folder's
+  absolute path. The configure reruns when a dependency it names (its source or a `dep:`
+  option) moves to another pin.
+- `kiln build`, `kiln test` and `kiln daemon` fetch a dependency only when a plugin the
+  run enables names it (a workspace included from a dependency is still fetched first).
+  `kiln fetch` still fetches every declared dependency.
+
 ## 0.6.1
 
 Manifests are read with cluau 0.35.0. Existing manifests don't need to change, though
