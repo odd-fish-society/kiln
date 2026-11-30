@@ -4,6 +4,31 @@ Each release is an annotated tag (`v0.x.0`, or `v0.x.y` for a release of
 fixes only) whose message is the entry below. Versions before 1.0 may change
 the manifest API; every entry says whether existing manifests need to change.
 
+## 0.8.0
+
+A workspace can build for another platform with that platform's own tools, and manifests
+are read with cluau 0.36.1. Existing manifests don't need to change.
+
+- A new workspace field, `platform_toolchains = { <platform> = { tools = {...},
+  exe_suffix = "..." } }`, gives a platform its own compilers, archiver and linker, and
+  the suffix of its linked programs. One run then builds a target for a platform that
+  isn't the host's, such as Emscripten's `web`, with that platform's tools, while the tool
+  targets its tasks run still build for the host with the host's tools.
+- A tool is looked up in `--tool` first, then the target platform's
+  `platform_toolchains` entry, then `tools`, then the built-in default or `PATH`. This
+  covers compiles, archives, links, CMake's compilers and generator, and rule actions.
+  `--tool` wins on every platform.
+- A target for such a platform links `bin/<target><exe_suffix>`, and `{bin:<target>}`,
+  `kiln test` and the tool targets' paths follow it.
+- A malformed `platform_toolchains` entry is an error naming the file and line.
+- Link records and the patchable-object flags apply to the host platform only.
+- A disabled plugin that names a dependency nobody fetched no longer fails `kiln plugins`,
+  `kiln build --print-config-hash` or `kiln test`. `kiln build` already tolerated it.
+  `kiln test` in a fresh clone now fetches and builds the way `kiln build` does.
+- `.cluau` manifests are translated by cluau 0.36.1, whose translator keeps no
+  thread-local state. Translations are unchanged. The first build after the upgrade
+  expands every plugin's manifests again.
+
 ## 0.7.0
 
 Dependencies can be release archives, modules compile C, and a build fetches only what it
