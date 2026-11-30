@@ -972,8 +972,11 @@ expansions are redone; one still missing then is the usual error. So a workspace
 includes a library's workspace for one plugin never downloads what the library's other
 plugins build from. `kiln fetch` fetches every declared dependency and prints each link.
 Nothing is fetched for a dependency already linked at its pin. The commands that
-only read the project (`kiln plugins`, `query`, `setup-clion`, `why-dirty`) don't fetch;
-on a fresh clone they say which dependency to fetch first. A `dependency` written
+only read the project (`kiln plugins`, `query`, `setup-clion`, `why-dirty`, `kiln build
+--print-config-hash`) don't fetch; they expand the same way, so a dependency named only
+by a disabled plugin is never their concern either, and on a fresh clone they say which
+dependency an enabled plugin needs fetched first. `kiln test` takes its binary's folder
+from the build it ran, so it resolves nothing a build wouldn't. A `dependency` written
 without its `{ git, commit }` or `{ archive, sha256 }` table is an error naming it.
 
 **Your own checkout.** `--dependency <name>=<dir>` (on `build`, `test`, `daemon` and

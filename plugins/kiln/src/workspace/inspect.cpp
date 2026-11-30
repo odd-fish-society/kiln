@@ -52,18 +52,15 @@ Result<InspectPluginsResult> inspect_plugins(const InspectOptions& opts) {
                                                      ? target.default_config
                                                      : ws->config.default_config);
 
-    std::map<std::string, luau::PluginDecl> plugin_decls;
-    for (auto& plugin : ws->plugins) {
-        auto exp = expand_plugin(*ws, plugin, platform, config, target.features);
-        if (!exp.ok())
-            return Result<InspectPluginsResult>::fail(exp.error);
-        plugin_decls[plugin] = *exp->decls.plugin;
-    }
-    auto resolved = resolve_enabled(plugin_decls, target, platform, config,
-                                    opts.enable_plugins, opts.disable_plugins);
-    if (!resolved.ok())
-        return Result<InspectPluginsResult>::fail(resolved.error);
-    auto closure = check_dep_closure(plugin_decls, *resolved, target);
+    // Like a build's resolution, minus the fetch: a disabled plugin naming an
+    // unfetched dependency is no error.
+    auto expanded = expand_and_resolve(*ws, target, platform, config, target.features,
+                                       opts.enable_plugins, opts.disable_plugins);
+    if (!expanded.ok())
+        return Result<InspectPluginsResult>::fail(expanded.error);
+    const auto& plugin_decls = expanded->decls;
+    auto& resolved = expanded->resolved;
+    auto closure = check_dep_closure(plugin_decls, resolved, target);
     if (!closure.ok())
         return Result<InspectPluginsResult>::fail(closure.error);
     auto layers = check_layer_edges(plugin_decls, ws->layered, ws->plugin_layer,
@@ -72,7 +69,7 @@ Result<InspectPluginsResult> inspect_plugins(const InspectOptions& opts) {
         return Result<InspectPluginsResult>::fail(layers.error);
 
     InspectPluginsResult out;
-    out.states = std::move(resolved->states);
+    out.states = std::move(resolved.states);
     out.layered = ws->layered;
     for (auto& st : out.states) {
         auto lit = ws->plugin_layer.find(st.name);

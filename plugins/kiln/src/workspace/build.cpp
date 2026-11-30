@@ -155,9 +155,6 @@ std::string spec_key(const BuildOptions& opts, const Workspace& ws, const Target
            pick_config(opts, ws, tit->second, spec);
 }
 
-// Fetches the named dependencies and links them (a build's lazy fetch).
-using DependencyFetch = std::function<Result<void>(const std::vector<std::string>&)>;
-
 Result<ResolutionResult> resolve_one(const BuildOptions& opts, const Workspace& ws,
                                      const TargetSpec& spec, ExpansionMemo* memo = nullptr,
                                      const DependencyFetch* fetch = nullptr) {
@@ -183,49 +180,25 @@ Result<ResolutionResult> resolve_one(const BuildOptions& opts, const Workspace& 
         features[k] = v;
 
     // ---- Pass A: expand every plugin manifest (resolution needs headers). ----
-    // With a fetcher, a dependency is fetched only when an enabled plugin's
-    // manifest names it: the first expansion tolerates unfetched ones, and
-    // once the enabled set is known its plugins' are fetched and the
-    // expansion redone. A last strict round reports one still missing.
+    // A dependency is fetched only when an enabled plugin's manifest names it.
+    auto expanded = expand_and_resolve(ws, target, platform, config, features, opts.enable_plugins,
+                                       opts.disable_plugins, memo, fetch);
+    if (!expanded.ok())
+        return Result<ResolutionResult>::fail(expanded.error);
     ResolutionResult r;
     r.target = target;
-    Result<ResolvedPlugins> resolved = Result<ResolvedPlugins>::fail("");
-    for (int round = 0;; ++round) {
-        const bool tolerant = fetch && round < 2;
-        r.plugin_decls.clear();
-        r.exps.clear();
-        for (auto& plugin : ws.plugins) {
-            auto exp = expand_plugin(ws, plugin, platform, config, features, memo, tolerant);
-            if (!exp.ok())
-                return Result<ResolutionResult>::fail(exp.error);
-            r.plugin_decls[plugin] = *exp->decls.plugin;
-            r.exps[plugin] = std::move(*exp);
-        }
-        resolved = resolve_enabled(r.plugin_decls, target, platform, config, opts.enable_plugins,
-                                   opts.disable_plugins);
-        if (!resolved.ok())
-            return Result<ResolutionResult>::fail(resolved.error);
-        std::set<std::string> missing;
-        for (auto& plugin : resolved->enabled)
-            for (auto& d : r.exps[plugin].decls.missing_dependencies)
-                missing.insert(d);
-        if (missing.empty() || !tolerant)
-            break;
-        if (round == 0) {
-            auto f = (*fetch)(std::vector<std::string>(missing.begin(), missing.end()));
-            if (!f.ok())
-                return Result<ResolutionResult>::fail(f.error);
-        }
-    }
+    r.exps = std::move(expanded->exps);
+    r.plugin_decls = std::move(expanded->decls);
+    const ResolvedPlugins& resolved = expanded->resolved;
 
     // ---- Resolution + closure + cycles ---------------------------------------
     {
-        auto c = check_dep_closure(r.plugin_decls, *resolved, target);
+        auto c = check_dep_closure(r.plugin_decls, resolved, target);
         if (!c.ok())
             return Result<ResolutionResult>::fail(std::move(c.error));
     }
     {
-        auto c = check_plugin_cycles(r.plugin_decls, resolved->enabled);
+        auto c = check_plugin_cycles(r.plugin_decls, resolved.enabled);
         if (!c.ok())
             return Result<ResolutionResult>::fail(std::move(c.error));
     }
@@ -235,20 +208,20 @@ Result<ResolutionResult> resolve_one(const BuildOptions& opts, const Workspace& 
         if (!c.ok())
             return Result<ResolutionResult>::fail(std::move(c.error));
     }
-    if (resolved->enabled.empty())
+    if (resolved.enabled.empty())
         return Result<ResolutionResult>::fail("target '" + target.name +
                                               "': no plugins enabled");
 
     r.ct.platform = platform;
     r.ct.config = config;
     r.ct.features = features;
-    r.ct.enabled_plugins = resolved->enabled; // sorted by resolve_enabled
+    r.ct.enabled_plugins = resolved.enabled; // sorted by resolve_enabled
     for (auto& name : ws.config.env_allow) {
         const char* v = std::getenv(name.c_str());
         if (v && *v)
             r.ct.env_allow[name] = v;
     }
-    auto order = topo_order_plugins(r.plugin_decls, resolved->enabled);
+    auto order = topo_order_plugins(r.plugin_decls, resolved.enabled);
     if (!order.ok())
         return Result<ResolutionResult>::fail(order.error);
     r.order = std::move(*order);

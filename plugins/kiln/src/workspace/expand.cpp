@@ -90,6 +90,53 @@ Result<PluginExpansion> expand_plugin(
     return Result<PluginExpansion>::success(std::move(exp));
 }
 
+Result<ExpandedPlugins> expand_and_resolve(
+    const Workspace& ws, const luau::TargetDecl& target, const std::string& platform,
+    const std::string& config, const std::map<std::string, std::string>& features,
+    const std::vector<std::string>& cli_enable, const std::vector<std::string>& cli_disable,
+    ExpansionMemo* memo, const DependencyFetch* fetch) {
+    ExpandedPlugins out;
+    for (int round = 0;; ++round) {
+        out.exps.clear();
+        out.decls.clear();
+        for (auto& plugin : ws.plugins) {
+            auto exp = expand_plugin(ws, plugin, platform, config, features, memo, true);
+            if (!exp.ok())
+                return Result<ExpandedPlugins>::fail(exp.error);
+            out.decls[plugin] = *exp->decls.plugin;
+            out.exps[plugin] = std::move(*exp);
+        }
+        auto resolved = resolve_enabled(out.decls, target, platform, config, cli_enable, cli_disable);
+        if (!resolved.ok())
+            return Result<ExpandedPlugins>::fail(resolved.error);
+        out.resolved = std::move(*resolved);
+
+        std::set<std::string> missing;
+        std::string first; // the first enabled plugin missing one
+        for (auto& plugin : out.resolved.enabled)
+            for (auto& d : out.exps[plugin].decls.missing_dependencies) {
+                missing.insert(d);
+                if (first.empty())
+                    first = plugin;
+            }
+        if (missing.empty())
+            return Result<ExpandedPlugins>::success(std::move(out));
+        if (fetch && round == 0) {
+            auto f = (*fetch)(std::vector<std::string>(missing.begin(), missing.end()));
+            if (!f.ok())
+                return Result<ExpandedPlugins>::fail(f.error);
+            continue;
+        }
+        auto strict = expand_plugin(ws, first, platform, config, features, nullptr, false);
+        if (!strict.ok())
+            return Result<ExpandedPlugins>::fail(strict.error);
+        return Result<ExpandedPlugins>::fail(
+            "expanding " + ws.plugin_manifest_paths.at(first) + ": dependency '" +
+            out.exps[first].decls.missing_dependencies.front() +
+            "' isn't fetched yet (`kiln fetch`, or any `kiln build`, fetches it)");
+    }
+}
+
 Result<std::vector<std::string>> topo_order_plugins(
     const std::map<std::string, luau::PluginDecl>& plugins,
     const std::vector<std::string>& enabled) {

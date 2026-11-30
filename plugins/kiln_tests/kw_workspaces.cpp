@@ -743,3 +743,62 @@ TEST_CASE("KW.15 a dependency entry names a declared dependency holding a worksp
     CHECK(neither.code != 0);
     CHECK(neither.out.find("names a path or a dependency, not neither") != std::string::npos);
 }
+
+TEST_CASE("KW.16 an included plugin the target leaves disabled needs its dependency for no command") {
+    TempDir tmp;
+    auto commit = commit_lib(tmp.path / "up", 0);
+    auto libw = lib_workspace((tmp.path / "up").string(), commit);
+    // `gone` can't be fetched at all, and only a plugin no target enables names it.
+    libw["kiln.workspace.cluau"] += "dependency \"gone\" { git = \"" + (tmp.path / "no-such-repo").string() +
+                                    "\", commit = \"" + std::string(40, 'a') + "\" }\n";
+    libw["plugins/unused/plugin.build.cluau"] =
+        "plugin \"unused\" { enabled_by_default = false }\n"
+        "c_library \"gone\" { sources = glob(\"dep:gone/src/*.c\"), public_includes = { \"dep:gone/include\" } }\n";
+    auto make = [&](const std::string& name) {
+        auto ws = tmp.path / name;
+        write_tree(ws, consumer());
+        write_tree(ws / "libs/libw", libw);
+        return ws;
+    };
+    // The commands that only read the project, after a build linked `lib`.
+    auto reads_clean = [](const fs::path& ws) {
+        auto plugins = run_kiln(ws, {"plugins", "--target=app", "--workspace", "."});
+        INFO(plugins.out);
+        CHECK(plugins.code == 0);
+        CHECK(plugins.out.find("unused") != std::string::npos);
+        auto hash = run_kiln(ws, {"build", "--workspace", ".", "--print-config-hash", "app"});
+        INFO(hash.out);
+        CHECK(hash.code == 0);
+        CHECK(hash.out.find("app:linux-dev ") != std::string::npos);
+        CHECK(!fs::exists(ws / ".kiln/deps/gone"));
+    };
+
+    {
+        // A fresh clone: an enabled plugin's dependency is what's missing, and
+        // `kiln test` builds (fetching `lib` only) before it looks for its binary.
+        auto ws = make("fresh");
+        auto fresh = run_kiln(ws, {"plugins", "--target=app", "--workspace", "."});
+        INFO(fresh.out);
+        CHECK(fresh.code != 0);
+        CHECK(fresh.out.find("libs/libw/plugins/lib/plugin.build.cluau") != std::string::npos);
+        CHECK(fresh.out.find("dependency 'lib' isn't fetched yet") != std::string::npos);
+        auto test = run_kiln(ws, {"test", "--workspace", ".", "app"});
+        INFO(test.out);
+        CHECK(test.code == 0);
+        CHECK(test.out.find("fetching dependency lib") != std::string::npos);
+        CHECK(test.out.find("dependency gone") == std::string::npos);
+        CHECK(test.out.find("kiln: running") != std::string::npos);
+        reads_clean(ws);
+    }
+    {
+        // Built first: `kiln test` and the reads never expand `unused` strictly.
+        auto ws = make("built");
+        auto built = run_kiln(ws, build({"app"}));
+        INFO(built.out);
+        REQUIRE(built.code == 0);
+        auto test = run_kiln(ws, {"test", "--workspace", ".", "app"});
+        INFO(test.out);
+        CHECK(test.code == 0);
+        reads_clean(ws);
+    }
+}

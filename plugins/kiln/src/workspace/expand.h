@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <map>
 #include <mutex>
 #include <string>
@@ -8,6 +9,7 @@
 #include "core/result.h"
 #include "luau/decl.h"
 #include "luau/glob.h"
+#include "workspace/resolve.h"
 #include "workspace/workspace.h"
 
 namespace kiln {
@@ -35,6 +37,27 @@ Result<PluginExpansion> expand_plugin(
     const Workspace& ws, const std::string& plugin, const std::string& platform,
     const std::string& config, const std::map<std::string, std::string>& features,
     ExpansionMemo* memo = nullptr, bool tolerate_missing_dependencies = false);
+
+// Fetches the named dependencies and links them (a build's lazy fetch).
+using DependencyFetch = std::function<Result<void>(const std::vector<std::string>&)>;
+
+// Every plugin's expansion and the target's enabled set (spec §8).
+struct ExpandedPlugins {
+    std::map<std::string, PluginExpansion> exps;
+    std::map<std::string, luau::PluginDecl> decls;
+    ResolvedPlugins resolved;
+};
+
+// Expands every plugin and resolves the enabled set. A dependency matters
+// only to an enabled plugin: every plugin is expanded tolerating unfetched
+// ones, so a disabled plugin naming one is never an error. With `fetch`, the
+// enabled plugins' are fetched and the expansion redone; an enabled plugin
+// still missing one fails with its own strict expansion's error.
+Result<ExpandedPlugins> expand_and_resolve(
+    const Workspace& ws, const luau::TargetDecl& target, const std::string& platform,
+    const std::string& config, const std::map<std::string, std::string>& features,
+    const std::vector<std::string>& cli_enable, const std::vector<std::string>& cli_disable,
+    ExpansionMemo* memo = nullptr, const DependencyFetch* fetch = nullptr);
 
 // Topological order of enabled plugins by non-optional + optional-enabled deps.
 Result<std::vector<std::string>> topo_order_plugins(

@@ -2,7 +2,6 @@
 
 #include <cstdio>
 #include <cstdlib>
-#include <string_view>
 
 #include "console/ansi.h"
 #include "workspace/workspace.h"
@@ -65,38 +64,6 @@ Result<int> cmd_test(const fs::path& root, const std::string& target_in, int job
     // A `target:platform-config` spec names the binary by its target alone.
     const std::string name = target.substr(0, target.find(':'));
 
-    // Resolve the config dir name (e.g. linux-dev) so the binary path is
-    // known before building (spec §7: the link rule emits
-    // .kiln/out/<config>/bin/<target>).
-    auto hashes = resolve_config_hashes(opts);
-    if (!hashes.ok()) {
-        std::fprintf(stderr, "kiln: error: %s\n", hashes.error.c_str());
-        return Result<int>::success(2);
-    }
-    // Lines look like "<target>:linux-dev <hash hex>".
-    std::string cfg;
-    size_t pos = 0;
-    while (pos < hashes->size()) {
-        size_t eol = hashes->find('\n', pos);
-        std::string_view line(hashes->data() + pos,
-                              (eol == std::string::npos ? hashes->size() : eol) - pos);
-        pos = (eol == std::string::npos) ? hashes->size() : eol + 1;
-        size_t colon = line.find(':');
-        if (colon == std::string_view::npos)
-            continue;
-        if (line.substr(0, colon) != name)
-            continue;
-        size_t space = line.find(' ', colon + 1);
-        cfg = std::string(line.substr(colon + 1,
-            space == std::string_view::npos ? std::string_view::npos : space - colon - 1));
-        break;
-    }
-    if (cfg.empty()) {
-        std::fprintf(stderr, "kiln: error: could not resolve config for target '%s'\n",
-                     target.c_str());
-        return Result<int>::success(2);
-    }
-
     console::Renderer renderer(
         console::Renderer::Options{opts.progress, console::detect_colors().enabled, false});
     auto outcome = run_build(opts, renderer);
@@ -108,6 +75,20 @@ Result<int> cmd_test(const fs::path& root, const std::string& target_in, int job
     }
     if (outcome->failed) {
         std::fprintf(stderr, "kiln: error: build failed - not running tests\n");
+        return Result<int>::success(2);
+    }
+    // The variant folder the target built into (spec §7: the link rule emits
+    // .kiln/out/<platform>-<config>/bin/<target>), read from what the build
+    // resolved, so nothing is expanded or fetched beside the build.
+    std::string cfg;
+    for (const std::string& key : outcome->built) // "<target>:<platform>-<config>"
+        if (key.rfind(name + ":", 0) == 0) {
+            cfg = key.substr(name.size() + 1);
+            break;
+        }
+    if (cfg.empty()) {
+        std::fprintf(stderr, "kiln: error: could not resolve config for target '%s'\n",
+                     target.c_str());
         return Result<int>::success(2);
     }
 
