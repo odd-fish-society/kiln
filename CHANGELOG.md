@@ -4,6 +4,19 @@ Each release is an annotated tag (`v0.x.0`, or `v0.x.y` for a release of
 fixes only) whose message is the entry below. Versions before 1.0 may change
 the manifest API; every entry says whether existing manifests need to change.
 
+## 0.9.0
+
+A link is keyed on the files its link flags make it read. Existing manifests
+don't need to change.
+
+- A module or `c_library` can list `link_inputs`: the files a link reads
+  beyond its objects - a JS library and the files it includes, a linker
+  script, an externs file. They propagate like `public_link_flags` (to every
+  target linking the plugin, through public dependencies), and their content
+  is part of the link's key, so editing one relinks. Before, a link named
+  them only inside a flag's text and an edit relinked nothing. A module or
+  library its `platforms` or `configs` filter leaves out adds none.
+
 ## 0.8.0
 
 A workspace can build for another platform with that platform's own tools, and manifests
