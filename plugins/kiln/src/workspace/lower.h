@@ -20,6 +20,7 @@ struct EffectiveInterface {
     std::vector<std::string> defines;
     std::vector<std::string> syslibs;     // link requirements, transitive via public deps
     std::vector<std::string> link_flags;  // extra link-flag tokens, transitive via public deps
+    std::vector<std::string> link_inputs; // files the links read, transitive via public deps
 };
 
 struct LowerCtx {

@@ -671,7 +671,7 @@ Result<void> lower_plugin(Scheduler& sched, LowerCtx& ctx, const std::string& pl
     // carries that requirement so dependents don't need to know.
     EffectiveInterface eff;
     {
-        std::vector<std::string> own_includes, own_defines, own_syslibs, own_link_flags;
+        std::vector<std::string> own_includes, own_defines, own_syslibs, own_link_flags, own_link_inputs;
         for (auto& m : declset.modules) {
             for (auto& d : m.public_includes)
                 own_includes.push_back(d);
@@ -683,6 +683,9 @@ Result<void> lower_plugin(Scheduler& sched, LowerCtx& ctx, const std::string& pl
                 own_syslibs.push_back(d);
             for (auto& d : m.public_link_flags)
                 own_link_flags.push_back(d);
+            if (passes_filter(m.platforms, m.configs, ctx.ct))
+                for (auto& f : m.link_inputs)
+                    own_link_inputs.push_back(f);
         }
         for (auto& c : declset.c_libraries) {
             for (auto& d : c.public_includes)
@@ -699,6 +702,9 @@ Result<void> lower_plugin(Scheduler& sched, LowerCtx& ctx, const std::string& pl
                 own_syslibs.push_back(d);
             for (auto& d : c.public_link_flags)
                 own_link_flags.push_back(d);
+            if (passes_filter(c.platforms, c.configs, ctx.ct))
+                for (auto& f : c.link_inputs)
+                    own_link_inputs.push_back(f);
         }
         if (own_includes.empty())
             own_includes.push_back(util::join_rel(pdir, "include"));
@@ -708,6 +714,7 @@ Result<void> lower_plugin(Scheduler& sched, LowerCtx& ctx, const std::string& pl
         eff.defines = own_defines;
         eff.syslibs = own_syslibs;
         eff.link_flags = own_link_flags;
+        eff.link_inputs = own_link_inputs;
         for (auto& dep : declset.plugin->public_deps) {
             auto dep_it = ctx.effective.find(dep);
             if (dep_it == ctx.effective.end())
@@ -720,11 +727,14 @@ Result<void> lower_plugin(Scheduler& sched, LowerCtx& ctx, const std::string& pl
                 eff.syslibs.push_back(sl);
             for (auto& lf : dep_it->second.link_flags)
                 eff.link_flags.push_back(lf);
+            for (auto& li : dep_it->second.link_inputs)
+                eff.link_inputs.push_back(li);
         }
         eff.includes = sorted_uniq(std::move(eff.includes));
         eff.defines = sorted_uniq(std::move(eff.defines));
         eff.syslibs = sorted_uniq(std::move(eff.syslibs));
         eff.link_flags = sorted_uniq(std::move(eff.link_flags));
+        eff.link_inputs = sorted_uniq(std::move(eff.link_inputs));
         ctx.effective[plugin] = eff;
     }
 
@@ -1468,6 +1478,12 @@ Result<void> lower_target_tasks(Scheduler& sched, LowerCtx& ctx,
         for (auto& [plugin, eit] : ctx.effective)
             for (auto& lf : eit.link_flags)
                 link_flags.push_back(lf);
+        // The files those flags name (a JS library and what it includes, a
+        // linker script): their content keys the link, so an edit relinks.
+        std::vector<std::string> link_inputs;
+        for (auto& [plugin, eit] : ctx.effective)
+            for (auto& li : eit.link_inputs)
+                link_inputs.push_back(li);
 
         std::map<std::string, std::string> params;
         params["tool"] = cxx;
@@ -1495,8 +1511,8 @@ Result<void> lower_target_tasks(Scheduler& sched, LowerCtx& ctx,
             set_indexed(params, "live_tu", tus);
             link_outputs.push_back(params["out"] + ".live.json");
         }
-        TaskDecl d = make_task(ctx, "link", ctx.target_files.at(target.name), params, {}, deps,
-                               link_outputs, "link");
+        TaskDecl d = make_task(ctx, "link", ctx.target_files.at(target.name), params,
+                               sorted_uniq(std::move(link_inputs)), deps, link_outputs, "link");
         KILN_TRY(void_result(sched.add(std::move(d))));
     }
 

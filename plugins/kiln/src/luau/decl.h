@@ -66,6 +66,10 @@ struct ModuleDecl {
     std::vector<std::string> syslibs;         // this module's link needs
     std::vector<std::string> public_syslibs;  // propagate to dependents' links
     std::vector<std::string> public_link_flags; // extra link-flag tokens, propagated (KILN-3 analog)
+    // Workspace-relative files a link reads beyond the objects (a JS library,
+    // a linker script, an externs file): propagated like the link flags, and
+    // their content keys every link that takes them.
+    std::vector<std::string> link_inputs;
     std::vector<std::string> flags;           // extra compile-flag tokens (KILN-1)
     std::vector<EmbedDecl> embeds;
     std::optional<CMakeConfigureDecl> cmake_configure;
@@ -142,6 +146,7 @@ struct CLibraryDecl {
     std::vector<std::string> syslibs;         // this library's link needs
     std::vector<std::string> public_syslibs;  // propagate to dependents' links
     std::vector<std::string> public_link_flags; // extra link-flag tokens, propagated (KILN-3 analog)
+    std::vector<std::string> link_inputs;     // files the link reads (see ModuleDecl)
     std::vector<std::string> flags;           // extra compile-flag tokens (KILN-1)
     // .proto files a proto_gen task turns into .pb.cc/.pb.h with
     // proto_tool (a protoc build output); the .pb.cc compile into this

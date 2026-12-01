@@ -309,7 +309,7 @@ std::vector<TargetSpec> tool_targets(const Workspace& ws, const ResolutionResult
 // (platform, config, `feature.<k>`), so tasks of every target can share it.
 void register_expand_rule(const Workspace& ws, ExpansionMemo& memo) {
     rules::register_host_rule(
-        "expand_plugin", 9, // v9: extends; v8: actions' asset_type; v7: platform/config/features in params; v6: cook rule_version/actions (cluau rules lowered at expansion); v5: c_library fbs_sources/fbs_tool; v4: c_library proto_sources/proto_tool; v3: declset JSON gained a plugin codegen-tool field; v2: module/c_library public_link_flags
+        "expand_plugin", 10, // v10: module/c_library link_inputs; v9: extends; v8: actions' asset_type; v7: platform/config/features in params; v6: cook rule_version/actions (cluau rules lowered at expansion); v5: c_library fbs_sources/fbs_tool; v4: c_library proto_sources/proto_tool; v3: declset JSON gained a plugin codegen-tool field; v2: module/c_library public_link_flags
         [&ws, &memo](TaskCtx& ctx) -> TaskResult {
             TaskResult r;
             const auto& params = ctx.decl->params;

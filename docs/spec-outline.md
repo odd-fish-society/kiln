@@ -524,6 +524,7 @@ module(name: string)(spec: {
   c_std: string?,                      // for the module's .c sources; default from the workspace
   embed: { name*, files*, base? } | {{...}}?,       // files compiled in as a table (§7.4)
   cmake_configure: { source*, options?, outputs*, base?, inputs? }?,  // a CMake configure's files (§7.5); c_library too
+  link_inputs: FileSet?,               // files the link reads (below); c_library too
 })
 
 cook(name: string)(spec: {
@@ -565,6 +566,13 @@ config: frozen table {platform, config, features}   // read-only, for data filte
 load. The workspace file and target files are read once for every config, so there
 reading any field of `config` is an error that says to put config-dependent settings on
 a module (`flags`, `public_link_flags`); an empty value would quietly match no config.
+
+`link_inputs` lists the files a link reads beyond its objects, the ones its link
+flags name: a JS library (and the files that library includes), a linker script, an
+externs file. They propagate like `public_link_flags` (to every target linking the
+plugin, through public dependencies), and their content is part of the link's key, so
+an edit relinks. A module or library a `platforms`/`configs` filter leaves out adds
+none.
 
 A module compiles a `.c` source as C, with the `cc` tool and its `c_std` (else the
 workspace's), as a `c_library` does; every other source compiles as C++. `flags` apply to

@@ -62,6 +62,9 @@ export type ModuleSpec = {
     syslibs: { string? }?,
     public_syslibs: { string? }?,
     public_link_flags: { string? }?,
+    -- Files the link reads beyond the objects (a JS library and the files it
+    -- includes, a linker script): their content keys the link.
+    link_inputs: FileSet?,
     flags: { string? }?,
     embed: EmbedSpec | { EmbedSpec }?,
     cmake_configure: CMakeConfigureSpec?,
@@ -88,6 +91,7 @@ export type CLibrarySpec = {
     syslibs: { string? }?,
     public_syslibs: { string? }?,
     public_link_flags: { string? }?,
+    link_inputs: FileSet?,
     flags: { string? }?,
     -- .proto files compiled to .pb.cc/.pb.h by proto_tool (a protoc build
     -- output) before this library's compiles; required together.

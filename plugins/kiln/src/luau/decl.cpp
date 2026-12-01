@@ -163,6 +163,7 @@ std::string decl_set_to_json(const DeclSet& decls) {
                         {"syslibs", strvec(m.syslibs)},
                         {"public_syslibs", strvec(m.public_syslibs)},
                         {"public_link_flags", strvec(m.public_link_flags)},
+                        {"link_inputs", strvec(m.link_inputs)},
                         {"flags", strvec(m.flags)},
                         {"file", m.file},
                         {"line", m.line}});
@@ -214,6 +215,7 @@ std::string decl_set_to_json(const DeclSet& decls) {
                          {"syslibs", strvec(c.syslibs)},
                          {"public_syslibs", strvec(c.public_syslibs)},
                          {"public_link_flags", strvec(c.public_link_flags)},
+                         {"link_inputs", strvec(c.link_inputs)},
                          {"flags", strvec(c.flags)},
                          {"proto_sources", strvec(c.proto_sources)},
                          {"proto_tool", c.proto_tool},
@@ -372,6 +374,7 @@ bool decl_set_from_json(const std::string& s, DeclSet& out) {
             m.syslibs = to_strvec(v.value("syslibs", json::array()));
             m.public_syslibs = to_strvec(v.value("public_syslibs", json::array()));
             m.public_link_flags = to_strvec(v.value("public_link_flags", json::array()));
+            m.link_inputs = to_strvec(v.value("link_inputs", json::array()));
             m.flags = to_strvec(v.value("flags", json::array()));
             for (auto& ev : v.value("embeds", json::array())) {
                 EmbedDecl e;
@@ -420,6 +423,7 @@ bool decl_set_from_json(const std::string& s, DeclSet& out) {
             c.syslibs = to_strvec(v.value("syslibs", json::array()));
             c.public_syslibs = to_strvec(v.value("public_syslibs", json::array()));
             c.public_link_flags = to_strvec(v.value("public_link_flags", json::array()));
+            c.link_inputs = to_strvec(v.value("link_inputs", json::array()));
             c.flags = to_strvec(v.value("flags", json::array()));
             c.proto_sources = to_strvec(v.value("proto_sources", json::array()));
             c.proto_tool = v.value("proto_tool", "");

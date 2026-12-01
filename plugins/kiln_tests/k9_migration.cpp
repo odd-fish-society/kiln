@@ -190,6 +190,49 @@ TEST_CASE("KILN-3 syslibs propagate through c_library to the target link") {
     REQUIRE(r.code == 0);
 }
 
+TEST_CASE("a c_library's link_inputs key every link that takes it, through public deps") {
+    TempDir tmp;
+    // The library's link reads a file (a JS library or a linker script, in
+    // real use) its flags name: an edit to it must relink, and nothing else.
+    write_tree(tmp.path, {
+        {"kiln.workspace.cluau", "workspace \"li\" { strict_globs = true }\n"},
+        {"build/game.target.cluau",
+         "target \"game\" {\n  platforms = { \"linux\" },\n  default_config = \"dev\",\n  link = { \"app/main\" },\n}\n"},
+        {"plugins/app/plugin.build.cluau",
+         "plugin \"app\" { public_deps = { \"lib\" } }\n"
+         "module \"main\" {\n  sources = glob(\"src/*.cpp\"),\n  deps = { public = { \"lib/l\" } },\n}\n"},
+        {"plugins/app/src/main.cpp", "int l();\nint main() { return l(); }\n"},
+        {"plugins/lib/plugin.build.cluau",
+         "plugin \"lib\" {}\n"
+         "c_library \"l\" {\n  sources = glob(\"src/*.cpp\"),\n  link_inputs = { \"link/extra.txt\" },\n}\n"
+         "c_library \"web_only\" {\n  sources = {},\n  platforms = { \"web\" },\n  link_inputs = { \"link/web.txt\" },\n}\n"},
+        {"plugins/lib/src/l.cpp", "int l() { return 0; }\n"},
+        {"plugins/lib/link/extra.txt", "one\n"},
+        {"plugins/lib/link/web.txt", "one\n"},
+    });
+    auto args = [] { return std::vector<std::string>{"build", "--progress=plain", "--workspace", "."}; };
+    auto r1 = run_kiln(tmp.path, args());
+    INFO(r1.out);
+    REQUIRE(r1.code == 0);
+    auto r2 = run_kiln(tmp.path, args());
+    REQUIRE(r2.code == 0);
+    CHECK(count_executed(r2.out) == 0);
+
+    // The link input changes: the link alone reruns.
+    write_tree(tmp.path, {{"plugins/lib/link/extra.txt", "two\n"}});
+    auto r3 = run_kiln(tmp.path, args());
+    INFO(r3.out);
+    REQUIRE(r3.code == 0);
+    CHECK(count_executed(r3.out) == 1);
+    CHECK(r3.out.find("link") != std::string::npos);
+
+    // A file only another platform's link reads keys no linux link.
+    write_tree(tmp.path, {{"plugins/lib/link/web.txt", "two\n"}});
+    auto r4 = run_kiln(tmp.path, args());
+    REQUIRE(r4.code == 0);
+    CHECK(count_executed(r4.out) == 0);
+}
+
 TEST_CASE("a module compiles its .c sources as C, with its c_std, and its pch only for C++") {
     TempDir tmp;
     write_tree(tmp.path, {

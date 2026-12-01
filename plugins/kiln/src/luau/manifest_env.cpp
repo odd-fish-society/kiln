@@ -673,7 +673,7 @@ int spec_module(lua_State* L) {
     validate_fields(L, 2, st,
                     {"sources", "exclude", "public_includes", "private_includes", "public_defines",
                      "private_defines", "deps", "platforms", "configs", "cpp_std", "c_std", "pch",
-                     "syslibs", "public_syslibs", "public_link_flags", "flags", "embed",
+                     "syslibs", "public_syslibs", "public_link_flags", "link_inputs", "flags", "embed",
                      "cmake_configure"},
                     {});
     if (st->decls.modules.empty())
@@ -725,6 +725,10 @@ int spec_module(lua_State* L) {
     m.syslibs = get_strvec_field(L, 2, "syslibs");
     m.public_syslibs = get_strvec_field(L, 2, "public_syslibs");
     m.public_link_flags = get_strvec_field(L, 2, "public_link_flags");
+    lua_getfield(L, 2, "link_inputs");
+    if (!lua_isnil(L, -1) && !read_fileset(L, -1, st, "link_inputs", m.link_inputs))
+        luaL_typeerrorL(L, -1, "link_inputs");
+    lua_pop(L, 1);
     m.flags = get_strvec_field(L, 2, "flags");
 
     // embed: one { name, files, base } table, or a list of them.
@@ -915,7 +919,7 @@ int spec_c_library(lua_State* L) {
     validate_fields(L, 2, st,
                     {"sources", "includes", "public_includes", "defines", "platforms",
                      "configs", "c_std", "cpp_std", "syslibs", "public_syslibs",
-                     "public_link_flags", "flags", "proto_sources", "proto_tool",
+                     "public_link_flags", "link_inputs", "flags", "proto_sources", "proto_tool",
                      "fbs_sources", "fbs_tool", "cmake_configure"},
                     {});
     if (st->decls.c_libraries.empty())
@@ -949,6 +953,10 @@ int spec_c_library(lua_State* L) {
     c.syslibs = get_strvec_field(L, 2, "syslibs");
     c.public_syslibs = get_strvec_field(L, 2, "public_syslibs");
     c.public_link_flags = get_strvec_field(L, 2, "public_link_flags");
+    lua_getfield(L, 2, "link_inputs");
+    if (!lua_isnil(L, -1) && !read_fileset(L, -1, st, "link_inputs", c.link_inputs))
+        luaL_typeerrorL(L, -1, "link_inputs");
+    lua_pop(L, 1);
     c.flags = get_strvec_field(L, 2, "flags");
     lua_getfield(L, 2, "proto_sources");
     if (!lua_isnil(L, -1) && !read_fileset(L, -1, st, "proto_sources", c.proto_sources))
