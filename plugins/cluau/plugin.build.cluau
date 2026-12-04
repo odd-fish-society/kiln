@@ -21,7 +21,7 @@ c_library "cluau_check" {
     includes = {
         "cluau/include",
         lu .. "Analysis/include", lu .. "Ast/include", lu .. "Common/include",
-        lu .. "EqSat/include", lu .. "Config/include",
+        lu .. "Config/include",
     },
     public_includes = { "cluau/include" },
     cpp_std = "c++17",

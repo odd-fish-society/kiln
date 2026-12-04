@@ -27,7 +27,7 @@ struct ManifestConfig : ::Luau::ConfigResolver {
         nonstrict.mode = ::Luau::Mode::Nonstrict;
         strict.mode = ::Luau::Mode::Strict;
     }
-    const ::Luau::Config& getConfig(const ::Luau::ModuleName& name) const override {
+    const ::Luau::Config& getConfig(const ::Luau::ModuleName& name, const ::Luau::TypeCheckLimits&) const override {
         return cluau::IsCluauPath(name) ? strict : nonstrict;
     }
 };
@@ -50,7 +50,8 @@ struct ManifestFiles : ::Luau::FileResolver {
     }
 
     // Kiln's require form: `require "build/x"` is build/x.cluau.
-    std::optional<::Luau::ModuleInfo> resolveModule(const ::Luau::ModuleInfo*, ::Luau::AstExpr* node) override {
+    std::optional<::Luau::ModuleInfo> resolveModule(const ::Luau::ModuleInfo*, ::Luau::AstExpr* node,
+                                                    const ::Luau::TypeCheckLimits&) override {
         auto* expr = node->as<::Luau::AstExprConstantString>();
         if (!expr)
             return std::nullopt;
@@ -77,7 +78,9 @@ Result<std::vector<CheckFinding>> check_manifests(const fs::path& workspace_root
     ManifestConfig config;
     ::Luau::FrontendOptions options;
     options.retainFullTypeGraphs = true; // cluau_check reads the inferred types
-    ::Luau::Frontend frontend(&resolver, &config, options);
+    // Luau's original type solver, as cluau's own checker uses: the strict
+    // rules read the types it infers.
+    ::Luau::Frontend frontend(::Luau::SolverMode::Old, &resolver, &config, options);
     ::Luau::registerBuiltinGlobals(frontend, frontend.globals);
     ::Luau::LoadDefinitionFileResult loaded =
         frontend.loadDefinitionFile(frontend.globals, frontend.globals.globalScope, definitions, "@kiln", false, false);

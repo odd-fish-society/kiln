@@ -14,7 +14,10 @@ cover one piece of work and the choices it made.
 
 ## Tooling
 
-We vendor Luau at the pinned tag `0.688`, as the spec asks, and have held it there.
+We vendor Luau at a pinned tag, as the spec asks: `0.688` until 0.9, then `0.748`, the
+release cluau's runtime is built on, so a workspace that includes Kiln's libraries and
+cluau's runtime has one Luau. The type checker behind `kiln check` keeps Luau's original
+solver, as cluau's own checker does.
 
 BLAKE3 is vendored at `1.5.4` and compiled in portable mode
 (`BLAKE3_NO_SSE41/AVX2/AVX512`). The spec only requires BLAKE3, and the portable code

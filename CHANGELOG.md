@@ -4,6 +4,18 @@ Each release is an annotated tag (`v0.x.0`, or `v0.x.y` for a release of
 fixes only) whose message is the entry below. Versions before 1.0 may change
 the manifest API; every entry says whether existing manifests need to change.
 
+## Unreleased
+
+Kiln uses Luau 0.748. Existing manifests don't need to change.
+
+- Kiln is built on Luau 0.748 (it was 0.688), the release cluau's runtime
+  uses, so a workspace that builds cluau's runtime and pins Luau with Kiln
+  has one Luau. `kiln check` keeps Luau's original type solver, as cluau's
+  checker does, and reports what it reported before.
+- The `luau` plugin follows Luau's libraries: `luau_common` and
+  `luau_bytecode` are new, `luau_eqsat` is gone (Luau removed it).
+- Kiln's suite uses hamr with Luau 0.748 and cluau 0.36.1.
+
 ## 0.9.0
 
 A link is keyed on the files its link flags make it read. Existing manifests
