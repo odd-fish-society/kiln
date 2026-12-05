@@ -14,7 +14,7 @@ Kiln uses Luau 0.748. Existing manifests don't need to change.
   checker does, and reports what it reported before.
 - The `luau` plugin follows Luau's libraries: `luau_common` and
   `luau_bytecode` are new, `luau_eqsat` is gone (Luau removed it).
-- Kiln's suite uses hamr with Luau 0.748 and cluau 0.36.1.
+- Kiln pins cluau 0.36.3 and hamr 0.3.0 (on Luau 0.748).
 
 ## 0.9.0
 
