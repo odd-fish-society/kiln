@@ -4,7 +4,7 @@ Each release is an annotated tag (`v0.x.0`, or `v0.x.y` for a release of
 fixes only) whose message is the entry below. Versions before 1.0 may change
 the manifest API; every entry says whether existing manifests need to change.
 
-## Unreleased
+## 0.10.0
 
 Kiln uses Luau 0.748. Existing manifests don't need to change.
 
