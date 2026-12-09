@@ -557,13 +557,20 @@ Result<int> cmd_daemon(const BuildOptions& opts, console::Renderer& renderer) {
                 if (!outcome->failed)
                     hot.offer_patches(renderer);
                 // Asset events: read the plugins' asset records
-                // (.kiln/graph/<platform-config>/<variant>/*.assets.json).
+                // (.kiln/graph/<platform-config>/<variant>/*.assets.json)
+                // of the configs this build built. Another config's
+                // records name its own cooks, which a process of this
+                // config must never load.
                 try {
                     fs::path graph_dir = root / ".kiln/graph";
                     std::error_code ec;
+                    std::set<std::string> configs;
+                    for (const std::string& built : outcome->built)
+                        if (size_t colon = built.rfind(':'); colon != std::string::npos)
+                            configs.insert(built.substr(colon + 1));
                     std::vector<fs::path> variants;
                     for (auto& e : fs::directory_iterator(graph_dir, ec))
-                        if (e.is_directory(ec))
+                        if (e.is_directory(ec) && configs.count(e.path().filename().generic_string()))
                             for (auto& v : fs::directory_iterator(e.path(), ec))
                                 if (v.is_directory(ec))
                                     variants.push_back(v.path());

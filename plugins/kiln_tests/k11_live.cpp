@@ -333,3 +333,23 @@ TEST_CASE("K11.5 a reconnecting process names what it already runs") {
     REQUIRE(p);
     CHECK(sources_of(*p) == std::set<std::string>{"plugins/app/src/b.cpp"});
 }
+
+TEST_CASE("K11.6 the daemon's asset events name only the configs it built") {
+    TempDir tmp;
+    write_tree(tmp.path, live_fixture());
+    // Another config's asset record, as a release build leaves one.
+    write_tree(tmp.path, {{".kiln/graph/linux-release/0123456789/app.assets.json",
+                           R"({"asset_manifest":[{"id":"r","path":".kiln/out/linux-release/assets/app/a.out"}]})"}});
+    auto r = run_kiln(tmp.path, {"build", "--progress=plain", "--workspace", "."});
+    REQUIRE_MESSAGE(r.code == 0, r.out);
+
+    Daemon daemon(tmp.path);
+    Client c(tmp.path);
+    // A rebuild sends the asset events.
+    edit(tmp.path, "plugins/app/src/b.cpp", "int b_value() { return 1 + 1; }\n");
+    auto built = c.next("build", 30000);
+    REQUIRE(built);
+    CHECK(built->value("status", "") == "ok");
+    while (auto asset = c.next("asset", 1500))
+        CHECK(asset->value("path", "").find("linux-release") == std::string::npos);
+}
