@@ -4,6 +4,15 @@ Each release is an annotated tag (`v0.x.0`, or `v0.x.y` for a release of
 fixes only) whose message is the entry below. Versions before 1.0 may change
 the manifest API; every entry says whether existing manifests need to change.
 
+## 0.10.1
+
+Fixes. Existing manifests don't need to change.
+
+- `kiln daemon` sends a connected program only the assets of the configs it
+  built. It sent every config's, so a dev program also reloaded what a
+  release build of the same files had left.
+- Kiln pins cluau 0.37.0.
+
 ## 0.10.0
 
 Kiln uses Luau 0.748. Existing manifests don't need to change.
