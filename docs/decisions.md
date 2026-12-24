@@ -189,9 +189,15 @@ behavior.
 
 ## Cooking
 
-The kpak format stores blobs uncompressed. The spec mentions zstd framing, but the
-format is versioned by its magic (`KPAK1`, now `KPAK2`), so a later version can add
-compression without breaking readers. See `docs/kpak-format.md`.
+The kpak format (`KPAK3`, `docs/kpak-format.md`) cuts each asset into 256 KB blocks,
+each its own zstd frame with zstd's checksum. A reader decodes only the blocks a range
+covers and finds a damaged block, and a block never holds two assets' bytes, so an edit
+changes no other asset's stored bytes and a patch by file pieces stays small. On a
+1.2 GB game pack, level 3 stores 29 % of the bytes at about 600 MB/s a thread; levels 9
+and 19 store 7 and 13 % less at a quarter and a sixtieth of the speed, so the level is
+fixed at 3. The writer takes an unchanged asset's blocks from the pack it replaces, so a
+build after one edit compresses one asset. zstd is vendored as upstream's single-file
+library (`plugins/zstd`).
 
 Tools are found in the workspace's `tools` table, else on PATH. `tool_hash`, the BLAKE3
 of the resolved binary, is a param, so upgrading a tool recooks exactly that rule's

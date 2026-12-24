@@ -4,6 +4,19 @@ Each release is an annotated tag (`v0.x.0`, or `v0.x.y` for a release of
 fixes only) whose message is the entry below. Versions before 1.0 may change
 the manifest API; every entry says whether existing manifests need to change.
 
+## Unreleased
+
+Packs are compressed. Existing manifests don't need to change; a program that
+reads packs needs a KPAK3 reader.
+
+- `pack_target` writes KPAK3: each asset in 256 KB blocks, each a zstd frame
+  (level 3) with its checksum, the asset table sorted by id with each asset's
+  content hash, raw size and first block. The index's `offset`/`size` are the
+  stored span and `raw` is the decoded size (format 2). See
+  `docs/kpak-format.md`.
+- A pack build takes unchanged assets' blocks from the pack it replaces.
+- zstd 1.5.7 is vendored (`plugins/zstd`).
+
 ## 0.10.1
 
 Fixes. Existing manifests don't need to change.

@@ -1,0 +1,12 @@
+// Zstandard 1.5.7 (BSD licence, LICENSE), the pack writer's compressor.
+// zstd.c is upstream's single-file library, made from the v1.5.7 tag
+// (f8745da6) with build/single_file_libs/create_single_file_library.sh;
+// zstd.h and zstd_errors.h are lib/'s. Regenerate rather than edit.
+
+plugin "zstd" {}
+
+c_library "zstd" {
+    sources = glob("zstd.c"),
+    public_includes = { "." },
+    c_std = "c11",
+}

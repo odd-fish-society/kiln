@@ -10,6 +10,7 @@
 #include "core/hash.h"
 #include "core/util.h"
 #include "nlohmann/json.hpp"
+#include "rules/kpak.h"
 #include "test_util.h"
 
 using namespace kiln;
@@ -572,19 +573,14 @@ rule "typed" { version = 1, lower = lower }
     REQUIRE(r.code == 0);
     auto index = nlohmann::json::parse(read_file(tmp.path / ".kiln/out/linux-dev/pack/game.kpak.json"));
     CHECK(index["tags"] == nlohmann::json::array({"also", "keep"}));
-    const std::string pack = read_file(tmp.path / ".kiln/out/linux-dev/pack/game.kpak");
-    auto u32 = [&](size_t at) {
-        uint32_t v = 0;
-        for (int i = 0; i < 4; ++i)
-            v |= (uint32_t)(uint8_t)pack[at + i] << (8 * i);
-        return v;
-    };
-    REQUIRE(pack.size() > 45);
-    REQUIRE(u32(5) == 3);
-    // Table entries are in the index's order: 16-byte id, then the type.
+    kiln::rules::kpak::Table table;
+    std::string error;
+    REQUIRE(kiln::rules::kpak::read_table(tmp.path / ".kiln/out/linux-dev/pack/game.kpak", table, error));
+    REQUIRE(table.entries.size() == 3);
+    // Table entries are in the index's order.
     std::map<std::string, uint32_t> types;
     for (size_t i = 0; i < 3; ++i)
-        types[fs::path(index["assets"][i]["path"].get<std::string>()).filename().string()] = u32(45 + i * 36 + 16);
+        types[fs::path(index["assets"][i]["path"].get<std::string>()).filename().string()] = table.entries[i].type;
     CHECK(types["a.txt.out"] == 42);
     CHECK(types["b.txt.out"] == 7);
     CHECK(types["c.txt.out"] == 0);

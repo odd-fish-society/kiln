@@ -6,7 +6,7 @@
 const flags = require "build/flags"
 
 plugin "kiln" {
-    public_deps = { "blake3", "sqlite", "luau", "cli11", "json", "cluau" },
+    public_deps = { "blake3", "sqlite", "luau", "cli11", "json", "cluau", "zstd" },
 }
 
 module "core" {
@@ -40,7 +40,7 @@ module "luau" {
 module "rules" {
     sources = glob("src/rules/*.cpp"),
     public_includes = { "src" },
-    deps = { public = { "kiln/core", "blake3/blake3", "sqlite/sqlite" } },
+    deps = { public = { "kiln/core", "blake3/blake3", "sqlite/sqlite", "zstd/zstd" } },
     cpp_std = "c++20",
     flags = flags.flags,
 }

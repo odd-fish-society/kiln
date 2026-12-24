@@ -11,6 +11,7 @@
 #include "core/util.h"
 #include "nlohmann/json.hpp"
 #include "rules/compile_args.h"
+#include "rules/kpak.h"
 
 namespace kiln::rules {
 namespace builtin {
@@ -336,130 +337,93 @@ TaskResult run_pack(TaskCtx& ctx) {
     std::string out_path = param(*ctx.decl, "out");
     std::string index_path = param(*ctx.decl, "out_index");
 
-    // kpak v2: magic "KPAK2" (the magic IS the version - a v1 reader can't
-    // confuse a count for a version field), u32 table_count, u32
-    // table_offset, the 32-byte BLAKE3 build hash of the table bytes, then
-    // the table (36-byte entries: 16-byte AssetID, u32 type, u64 offset,
-    // u64 size) and the blobs. Entry ids are the raw 128-bit AssetID
-    // (High/Low LE); the 64-hex id stays in the index JSON. Header math
-    // must match kpak-format.md.
-    auto write_u32 = [](std::string& s, uint32_t v) {
-        for (int i = 0; i < 4; ++i)
-            s.push_back(static_cast<char>((v >> (8 * i)) & 0xff));
-    };
-    auto write_u64 = [](std::string& s, uint64_t v) {
-        for (int i = 0; i < 8; ++i)
-            s.push_back(static_cast<char>((v >> (8 * i)) & 0xff));
-    };
-    auto parse_asset_id = [](const std::string& hex32) -> std::pair<uint64_t, uint64_t> {
-        // The first 32 hex chars of the 64-hex id: High = hex[0..16),
-        // Low = hex[16..32), MSB-first (the id's canonical hex form).
-        auto parse16 = [](const char* p) {
-            uint64_t v = 0;
-            for (int i = 0; i < 16; ++i) {
-                char c = p[i];
-                uint64_t nib = (c >= '0' && c <= '9') ? (uint64_t)(c - '0')
-                              : (c >= 'a' && c <= 'f') ? (uint64_t)(c - 'a' + 10)
-                              : (c >= 'A' && c <= 'F') ? (uint64_t)(c - 'A' + 10)
-                              : 0;
-                v = (v << 4) | nib;
-            }
-            return v;
-        };
-        return {parse16(hex32.data()), parse16(hex32.data() + 16)};
+    // kpak v3 (kpak-format.md, rules/kpak.h): blocks of 256 KB, each a zstd
+    // frame. Entry ids are the raw 128-bit AssetID (High/Low LE); the 64-hex
+    // id stays in the index JSON.
+    auto parse_u64 = [](const char* p) {
+        // MSB-first hex (the id's canonical form).
+        uint64_t v = 0;
+        for (int i = 0; i < 16; ++i) {
+            char c = p[i];
+            uint64_t nib = (c >= '0' && c <= '9') ? (uint64_t)(c - '0')
+                          : (c >= 'a' && c <= 'f') ? (uint64_t)(c - 'a' + 10)
+                          : (c >= 'A' && c <= 'F') ? (uint64_t)(c - 'A' + 10)
+                          : 0;
+            v = (v << 4) | nib;
+        }
+        return v;
     };
     // A target's `pack.tags` keeps only assets carrying one of them.
     std::set<std::string> keep_tags;
     for (auto& t : prefix_params(*ctx.decl, "pack_tag."))
         keep_tags.insert(t);
     size_t dropped_by_tags = 0;
-    struct Packed {
-        const Asset* asset;
-        uint32_t type;
-        uint64_t size;
-    };
-    std::vector<Packed> packed;
+    std::vector<const Asset*> packed;
+    std::vector<kpak::Input> inputs;
     for (auto& a : assets) {
-        std::error_code ec;
-        const uint64_t size = fs::file_size(ctx.workspace_root / a.path, ec);
-        if (ec)
-            return fail("pack: cannot read " + a.path + ": " + ec.message());
         if (!keep_tags.empty() &&
             std::none_of(a.tags.begin(), a.tags.end(), [&](const std::string& t) { return keep_tags.count(t) != 0; })) {
             dropped_by_tags++;
             continue;
         }
-        packed.push_back({&a, a.type, size});
+        kpak::Input in;
+        in.file = ctx.workspace_root / a.path;
+        in.name = a.path;
+        std::error_code ec;
+        in.size = fs::file_size(in.file, ec);
+        if (ec)
+            return fail("pack: cannot read " + a.path + ": " + ec.message());
+        const uint64_t high = parse_u64(a.id.data()), low = parse_u64(a.id.data() + 16);
+        for (int i = 0; i < 8; ++i) {
+            in.id[i] = static_cast<uint8_t>(high >> (8 * i));
+            in.id[8 + i] = static_cast<uint8_t>(low >> (8 * i));
+        }
+        in.type = a.type;
+        // The provider's content hash, else the file's own.
+        Hash256 content;
+        if (a.hash.size() == 64) {
+            for (size_t i = 0; i < 4; ++i) {
+                const uint64_t word = parse_u64(a.hash.data() + 16 * i);
+                for (int b = 0; b < 8; ++b)
+                    content.bytes[8 * i + b] = static_cast<uint8_t>(word >> (56 - 8 * b));
+            }
+        } else {
+            auto h = Hash256::of_file(in.file);
+            if (!h.ok())
+                return fail("pack: cannot read " + a.path + ": " + h.error);
+            content = *h;
+        }
+        in.content = content.bytes;
+        packed.push_back(&a);
+        inputs.push_back(std::move(in));
     }
 
-    constexpr size_t kHeaderSize = 5 + 4 + 4 + 32; // magic + count + table_offset + build hash
-    constexpr size_t kEntrySize = 16 + 4 + 8 + 8;  // id + type + offset + size
-    const size_t table_offset = kHeaderSize;
-    const size_t data_start = table_offset + packed.size() * kEntrySize;
+    fs::path tmp_kpak = ctx.out_dir / "out.kpak";
+    fs::path tmp_index = ctx.out_dir / "out.kpak.json";
+    kpak::Written written;
+    std::string error;
+    if (!kpak::write(tmp_kpak, inputs, ctx.workspace_root / out_path, written, error))
+        return fail(error);
 
-    std::string table;
-    uint64_t offset = data_start;
-    json index = {{"format", 1}, {"assets", json::array()}};
-    for (auto& p : packed) {
-        auto [high, low] = parse_asset_id(p.asset->id.substr(0, 32));
-        write_u64(table, high);
-        write_u64(table, low);
-        write_u32(table, p.type);
-        write_u64(table, offset);
-        write_u64(table, p.size);
-        index["assets"].push_back(
-            {{"id", p.asset->id}, {"path", p.asset->path}, {"offset", offset}, {"size", p.size}});
-        if (!p.asset->tags.empty())
-            index["assets"].back()["tags"] = p.asset->tags;
-        offset += p.size;
+    json index = {{"format", 2}, {"assets", json::array()}};
+    for (size_t i = 0; i < packed.size(); ++i) {
+        const Asset& a = *packed[i];
+        const kpak::Placed& p = written.placed[i];
+        json row = {{"id", a.id}, {"path", a.path}, {"offset", p.offset}, {"size", p.stored},
+                    {"raw", inputs[i].size}};
+        if (!a.tags.empty())
+            row["tags"] = a.tags;
+        index["assets"].push_back(std::move(row));
     }
     if (!keep_tags.empty()) {
         index["tags"] = std::vector<std::string>(keep_tags.begin(), keep_tags.end());
         index["omitted_by_tags"] = dropped_by_tags;
     }
 
-    // build_hash = BLAKE3 of the serialized table bytes + each blob's
-    // content hash (the table alone carries ids/types/offsets/sizes, so a
-    // same-size content edit would leave it unchanged - the provider's
-    // per-blob content hashes make ANY asset change change the hash).
-    std::string hashInput = table;
-    for (auto& p : packed)
-        hashInput += p.asset->hash; // 64-hex content hash from the provider manifest
-    const Hash256 build_hash = Hash256::of_bytes(
-        std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(hashInput.data()), hashInput.size()));
-
-    // Atomic outputs (same discipline as the archive rule): write both files
-    // to the task-private dir and rename over the outputs. A reader (the
-    // running engine's hot-reload path) must never observe a half-written
-    // .kpak/.kpak.json pair mid-repack. The blobs stream from their files
-    // (a client pack is most of a gigabyte).
-    fs::path tmp_kpak = ctx.out_dir / "out.kpak";
-    fs::path tmp_index = ctx.out_dir / "out.kpak.json";
-    {
-        std::ofstream out(tmp_kpak, std::ios::binary | std::ios::trunc);
-        std::string head = "KPAK2";
-        write_u32(head, static_cast<uint32_t>(packed.size()));
-        write_u32(head, static_cast<uint32_t>(table_offset));
-        head.append(reinterpret_cast<const char*>(build_hash.bytes.data()), 32);
-        out.write(head.data(), (std::streamsize)head.size());
-        out.write(table.data(), (std::streamsize)table.size());
-        std::vector<char> buffer(1 << 20);
-        for (auto& p : packed) {
-            std::ifstream in(ctx.workspace_root / p.asset->path, std::ios::binary);
-            uint64_t left = p.size;
-            while (left > 0 && in) {
-                const std::streamsize n = (std::streamsize)std::min<uint64_t>(left, buffer.size());
-                if (!in.read(buffer.data(), n))
-                    break;
-                out.write(buffer.data(), n);
-                left -= (uint64_t)n;
-            }
-            if (left != 0)
-                return fail("pack: " + p.asset->path + " changed size while packing");
-        }
-        if (!out.flush())
-            return fail("pack: cannot write " + tmp_kpak.generic_string());
-    }
+    // Atomic outputs (same discipline as the archive rule): both files are
+    // written to the task-private dir and renamed over the outputs. A reader
+    // (the running engine's hot-reload path) must never observe a
+    // half-written .kpak/.kpak.json pair mid-repack.
     if (!util::write_file(tmp_index, index.dump(2)).ok())
         return fail("pack: cannot write " + tmp_index.generic_string());
     fs::path dst_kpak = ctx.workspace_root / out_path;
@@ -528,8 +492,8 @@ void register_host() {
     // v2: fixed two kpak layout bugs (32-byte entry ids; 9+n*48 header math).
     // See decisions.md "Pack & hot-reload pass".
     // v4: build hash covers the content hashes too; v5: reads the asset
-    // records (`assets.*`), not the providers.
-    register_rule("pack_target", 6, run_pack);
+    // records (`assets.*`), not the providers; v7: KPAK3.
+    register_rule("pack_target", 7, run_pack);
     register_rule("gen_compile_commands", 1, run_compile_commands);
 }
 

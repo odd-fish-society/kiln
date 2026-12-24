@@ -6,6 +6,8 @@
 
 #include "core/hash.h"
 #include "core/util.h"
+#include "nlohmann/json.hpp"
+#include "rules/kpak.h"
 #include "test_util.h"
 
 using namespace kiln::testutil;
@@ -70,7 +72,7 @@ TEST_CASE("K7.1 cook rules produce assets; the asset record carries the manifest
     CHECK(index.find("\"assets\"") != std::string::npos);
 }
 
-TEST_CASE("K7.5 kpak v2 layout: 16-byte ids + table, offsets land exactly on blobs") {
+TEST_CASE("K7.5 kpak v3 layout: ids sorted, blocks in order, every asset reads back") {
     TempDir tmp;
     fs::path tool = tmp.path / "fake_glslc.sh";
     {
@@ -81,65 +83,145 @@ TEST_CASE("K7.5 kpak v2 layout: 16-byte ids + table, offsets land exactly on blo
     write_tree(tmp.path, fixture(tool));
     REQUIRE(run_kiln(tmp.path, build_args()).code == 0);
 
-    std::string kpak = read_file(tmp.path / ".kiln/out/linux-dev/pack/game.kpak");
-    REQUIRE(kpak.size() >= 45);
-    CHECK(kpak.substr(0, 5) == "KPAK2");
-    auto read_u32 = [&](size_t off) {
-        uint32_t v = 0;
-        for (int i = 0; i < 4; ++i)
-            v |= (uint8_t)kpak[off + i] << (8 * i);
-        return v;
-    };
-    auto read_u64 = [&](size_t off) {
-        uint64_t v = 0;
-        for (int i = 0; i < 8; ++i)
-            v |= (uint64_t)(uint8_t)kpak[off + i] << (8 * i);
-        return v;
-    };
+    const fs::path pack = tmp.path / ".kiln/out/linux-dev/pack/game.kpak";
+    kiln::rules::kpak::Table table;
+    std::string error;
+    REQUIRE(kiln::rules::kpak::read_table(pack, table, error));
+    CHECK(table.block_size == 256u * 1024u);
+    REQUIRE(table.entries.size() == 2);
 
-    uint32_t count = read_u32(5);
-    uint32_t table_offset = read_u32(9);
-    REQUIRE(count == 2);
-    REQUIRE(table_offset == 45);
-    const size_t header_size = 45 + (size_t)count * 36;
-    REQUIRE(kpak.size() >= header_size);
-    REQUIRE(kpak.substr(13, 32).size() == 32); // the build hash
-
-    // Expected ids: 32-hex prefix of BLAKE3(plugin/relpath).
-    std::string id_banner = kiln::Hash256::of_string("content/content/banner.glsl").hex().substr(0, 32);
-    std::string id_icon = kiln::Hash256::of_string("content/content/icon.png").hex().substr(0, 32);
-
-    // The table's ids are the RAW 128-bit AssetID: hex(High)+hex(Low) of
-    // the first 16 hex-pair bytes, MSB-first per half.
-    auto raw_id_hex = [&](size_t base) {
-        uint64_t high = read_u64(base);
-        uint64_t low = read_u64(base + 8);
+    // Expected ids: 32-hex prefix of BLAKE3(plugin/relpath); the table holds
+    // the raw 128-bit id, High then Low, each little-endian.
+    auto id_hex = [](const kiln::rules::kpak::Entry& e) {
+        uint64_t high = 0, low = 0;
+        for (int i = 7; i >= 0; --i) {
+            high = (high << 8) | e.id[i];
+            low = (low << 8) | e.id[8 + i];
+        }
         char buf[64];
         std::snprintf(buf, sizeof(buf), "%016llx%016llx", (unsigned long long)high, (unsigned long long)low);
         return std::string(buf);
     };
+    std::string id_banner = kiln::Hash256::of_string("content/content/banner.glsl").hex().substr(0, 32);
+    std::string id_icon = kiln::Hash256::of_string("content/content/icon.png").hex().substr(0, 32);
+    CHECK(id_hex(table.entries[0]) < id_hex(table.entries[1]));
 
-    std::map<std::string, std::pair<uint64_t, uint64_t>> entries;
-    uint64_t expect_off = header_size;
-    for (uint32_t i = 0; i < count; ++i) {
-        size_t base = table_offset + (size_t)i * 36;
-        std::string id = raw_id_hex(base);
-        uint64_t off = read_u64(base + 20);
-        uint64_t size = read_u64(base + 28);
-        CHECK(off == expect_off);
-        CHECK(off + size <= kpak.size());
-        expect_off += size;
-        entries[id] = {off, size};
+    auto index = nlohmann::json::parse(read_file(pack.string() + ".json"));
+    CHECK(index["format"] == 2);
+    uint64_t block = 0, at = table.entries[0].offset;
+    for (size_t i = 0; i < table.entries.size(); ++i) {
+        const auto& e = table.entries[i];
+        CHECK(e.first_block == block);
+        CHECK(e.offset == at);
+        block += (e.raw + table.block_size - 1) / table.block_size;
+        at += e.stored;
+        // The index's span is the stored one.
+        CHECK(index["assets"][i]["offset"] == e.offset);
+        CHECK(index["assets"][i]["size"] == e.stored);
+        CHECK(index["assets"][i]["raw"] == e.raw);
     }
-    CHECK(entries.size() == 2);
-    CHECK(entries.count(id_banner) == 1);
-    CHECK(entries.count(id_icon) == 1);
+    CHECK(block == table.blocks.size());
+    CHECK(at == fs::file_size(pack));
 
-    // Blob fetch round-trip: bytes at the recorded offset match the cooked file.
-    std::string banner = read_file(tmp.path / ".kiln/out/linux-dev/assets/content/content/banner.spv");
-    std::string icon = read_file(tmp.path / ".kiln/out/linux-dev/assets/content/content/icon.png");
-    CHECK(kpak.substr(entries[id_banner].first, entries[id_banner].second) == banner);
-    CHECK(kpak.substr(entries[id_icon].first, entries[id_icon].second) == icon);
+    std::map<std::string, std::string> bytes;
+    for (size_t i = 0; i < table.entries.size(); ++i) {
+        std::vector<uint8_t> out;
+        REQUIRE(kiln::rules::kpak::read_asset(pack, table, i, out, error));
+        bytes[id_hex(table.entries[i])] = std::string(out.begin(), out.end());
+        // The content hash is the file's BLAKE3.
+        CHECK(table.entries[i].content == kiln::Hash256::of_bytes(out).bytes);
+    }
+    CHECK(bytes[id_banner] == read_file(tmp.path / ".kiln/out/linux-dev/assets/content/content/banner.spv"));
+    CHECK(bytes[id_icon] == read_file(tmp.path / ".kiln/out/linux-dev/assets/content/content/icon.png"));
+}
+
+TEST_CASE("K7.6 kpak blocks: a large asset spans blocks, packs the same twice, and a damaged block is refused") {
+    TempDir tmp;
+    fs::path tool = tmp.path / "fake_glslc.sh";
+    {
+        std::ofstream f(tool);
+        f << fake_glslc_script();
+    }
+    chmod(tool.c_str(), 0755);
+    auto tree = fixture(tool);
+    // 700 KB: three blocks, half of it repeating so it compresses.
+    std::string big;
+    uint32_t x = 1;
+    while (big.size() < 700 * 1024) {
+        x = x * 1664525u + 1013904223u;
+        big += (big.size() / 4096) % 2 ? std::string(64, 'a') : std::string(1, char(x >> 24));
+    }
+    tree["plugins/content/content/icon.png"] = big;
+    write_tree(tmp.path, tree);
+    REQUIRE(run_kiln(tmp.path, build_args()).code == 0);
+
+    const fs::path pack = tmp.path / ".kiln/out/linux-dev/pack/game.kpak";
+    const std::string first = read_file(pack);
+    kiln::rules::kpak::Table table;
+    std::string error;
+    REQUIRE(kiln::rules::kpak::read_table(pack, table, error));
+    size_t icon = 0;
+    for (size_t i = 0; i < table.entries.size(); ++i)
+        if (table.entries[i].raw == big.size())
+            icon = i;
+    const auto& e = table.entries[icon];
+    REQUIRE(e.raw == big.size());
+    CHECK(e.stored < e.raw);
+    std::vector<uint8_t> out;
+    REQUIRE(kiln::rules::kpak::read_asset(pack, table, icon, out, error));
+    CHECK(std::string(out.begin(), out.end()) == big);
+
+    // Written again from nothing, the pack is the same bytes.
+    fs::remove(pack);
+    REQUIRE(run_kiln(tmp.path, build_args()).code == 0);
+    CHECK(read_file(pack) == first);
+
+    // A flipped byte in the second block is found.
+    std::string damaged = first;
+    const size_t second = static_cast<size_t>(e.offset) + table.blocks[e.first_block] + 40;
+    damaged[second] = static_cast<char>(damaged[second] ^ 0x55);
+    write_tree(tmp.path, {{".kiln/out/linux-dev/pack/game.kpak", damaged}});
+    CHECK(!kiln::rules::kpak::read_asset(pack, table, icon, out, error));
+    CHECK(error.find("block 1 is damaged") != std::string::npos);
+}
+
+TEST_CASE("K7.7 kpak: changing one asset leaves every other asset's stored bytes as they were") {
+    TempDir tmp;
+    fs::path tool = tmp.path / "fake_glslc.sh";
+    {
+        std::ofstream f(tool);
+        f << fake_glslc_script();
+    }
+    chmod(tool.c_str(), 0755);
+    write_tree(tmp.path, fixture(tool));
+    REQUIRE(run_kiln(tmp.path, build_args()).code == 0);
+
+    const fs::path pack = tmp.path / ".kiln/out/linux-dev/pack/game.kpak";
+    auto stored = [&](const std::string& id) {
+        kiln::rules::kpak::Table table;
+        std::string error;
+        REQUIRE(kiln::rules::kpak::read_table(pack, table, error));
+        const std::string bytes = read_file(pack);
+        for (const auto& e : table.entries) {
+            uint64_t high = 0;
+            for (int i = 7; i >= 0; --i)
+                high = (high << 8) | e.id[i];
+            char buf[32];
+            std::snprintf(buf, sizeof(buf), "%016llx", (unsigned long long)high);
+            if (id.substr(0, 16) == buf)
+                return bytes.substr(static_cast<size_t>(e.offset), static_cast<size_t>(e.stored));
+        }
+        return std::string();
+    };
+    const std::string id_banner = kiln::Hash256::of_string("content/content/banner.glsl").hex().substr(0, 32);
+    const std::string id_icon = kiln::Hash256::of_string("content/content/icon.png").hex().substr(0, 32);
+    const std::string banner = stored(id_banner), icon = stored(id_icon);
+    REQUIRE(!banner.empty());
+
+    write_tree(tmp.path, {{"plugins/content/content/icon.png", "PNGDATA, a longer one"}});
+    REQUIRE(run_kiln(tmp.path, build_args()).code == 0);
+    CHECK(stored(id_banner) == banner);
+    CHECK(stored(id_icon) != icon);
 }
 
 TEST_CASE("K7.2 editing the source PNG re-cooks one asset and repacks one archive") {
